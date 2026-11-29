@@ -28,6 +28,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "custom_browser/browser/nexus/api/llm/llm_pref_names.h"
 #include "custom_browser/browser/nexus/nexus_guest_config.h"
+#include "custom_browser/browser/nexus/nexus_runtime_network_grant.h"
 #include "custom_browser/browser/nexus/remote_access/nexus_remote_access_clients.h"
 #include "custom_browser/browser/nexus/nexus_interface_version.h"
 #include "custom_browser/browser/nexus/remote_access/remote_access_router.h"
@@ -554,25 +555,11 @@ void NexusRemoteAccessService::OnProxyComplete(
 
 void NexusRemoteAccessService::ApplyLoopbackGrant(bool grant) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  HostContentSettingsMap* hcsm =
-      HostContentSettingsMapFactory::GetForProfile(profile_);
-  if (!hcsm) {
-    return;
+  // The runtime origin's grant outlives the listener: the runtime reaches
+  // the user's loopback and LAN servers with remote access off too.
+  if (grant) {
+    EnsureRuntimeLocalNetworkGrant(profile_);
   }
-  // Scope the grant to the ONE guest origin (spike S1: the grant must go
-  // through HostContentSettingsMap; seeding the raw pref does NOT work, and
-  // globally disabling LocalNetworkAccessChecks* is forbidden).
-  const GURL guest = GetResolvedNexusGuestURL(profile_);
-  const GURL origin = guest.DeprecatedGetOriginAsURL();
-  if (!origin.is_valid()) {
-    return;
-  }
-  const ContentSettingsPattern pattern =
-      ContentSettingsPattern::FromURLToSchemefulSitePattern(origin);
-  hcsm->SetContentSettingCustomScope(
-      pattern, ContentSettingsPattern::Wildcard(),
-      ContentSettingsType::LOOPBACK_NETWORK,
-      grant ? CONTENT_SETTING_ALLOW : CONTENT_SETTING_DEFAULT);
 }
 
 // ---- network list ------------------------------------------------------------

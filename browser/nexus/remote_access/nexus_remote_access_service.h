@@ -71,10 +71,11 @@ struct RemoteAccessStatus {
 
 // The profile-level singleton behind the `remoteAccess` bridge capability
 // (F-24). UI thread. Owns the prefs, the listener's start/stop, the reverse
-// proxy's outbound fetches (only upstream: the guest origin), and the
-// LOOPBACK_NETWORK grant scoped to the one guest origin (via
-// HostContentSettingsMap), revoked on disable. Never blocks UI: a start moves
-// `state` to kStarting and the outcome arrives as a status change.
+// proxy's outbound fetches (only upstream: the guest origin). Enabling
+// re-asserts the runtime origin's local-network grant, which
+// EnsureRuntimeLocalNetworkGrant owns; disabling leaves it. Never blocks UI:
+// a start moves `state` to kStarting and the outcome arrives as a status
+// change.
 class NexusRemoteAccessService {
  public:
   explicit NexusRemoteAccessService(Profile* profile);
@@ -173,8 +174,8 @@ class NexusRemoteAccessService {
   void OnProxyComplete(const std::string& fetch_key,
                        std::optional<std::string> body);
 
-  // The LNA grant for the guest origin (spike S1). Grant on enable, revoke on
-  // disable. No-op when the grant is already in the requested state.
+  // Ensures the runtime origin's local-network grant on enable; disable
+  // leaves it, since the runtime needs it without remote access too.
   void ApplyLoopbackGrant(bool grant);
 
   // Push the current status (token stripped) to every StatusSink.

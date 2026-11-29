@@ -13,6 +13,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "custom_browser/browser/nexus/api/alarms/nexus_alarm_service.h"
+#include "custom_browser/browser/nexus/nexus_runtime_network_grant.h"
 #include "custom_browser/browser/nexus/api/alarms/nexus_alarms_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/fs/nexus_fs_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/sqlite/nexus_sqlite_bridge_adapter.h"
@@ -153,6 +154,9 @@ NexusBridgePortService::NexusBridgePortService(Profile* profile,
   // acquired so their `WhenReady` re-reads + lazy decrypts resolve.
   NexusSecretCrypt::GetInstance()->EnsureAcquired(
       g_browser_process ? g_browser_process->os_crypt_async() : nullptr);
+
+  // The runtime worker cannot prompt for local-network access (F-24).
+  EnsureRuntimeLocalNetworkGrant(profile);
 
   base::FilePath cwd;
   if (profile && profile->GetPath().IsAbsolute()) {

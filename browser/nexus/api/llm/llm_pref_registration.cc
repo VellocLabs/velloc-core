@@ -12,6 +12,8 @@ void RegisterNexusProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(prefs::kNexusCompletedOnboarding, false);
   registry->RegisterStringPref(prefs::kNexusActiveProviderId, std::string());
   registry->RegisterStringPref(prefs::kNexusWebappUrl, std::string());
+  registry->RegisterStringPref(prefs::kNexusRuntimeLnaGrantOrigin,
+                               std::string());
   registry->RegisterBooleanPref(prefs::kNexusRuntimeFirstBootCompleted, false);
   // The sign-in of the user's fixed proxy (F-18).
   registry->RegisterDictionaryPref(kProxyAuthPref);

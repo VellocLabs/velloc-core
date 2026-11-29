@@ -16,6 +16,11 @@ inline constexpr char kNexusActiveProviderId[] = "nexus.active_provider_id";
 // Custom agent webapp URL (empty string = use default).
 inline constexpr char kNexusWebappUrl[] = "nexus.webapp_url";
 
+// The runtime origin that holds the local-network grant (F-24), so a moved
+// runtime URL revokes the old origin's grant.
+inline constexpr char kNexusRuntimeLnaGrantOrigin[] =
+    "nexus.runtime_lna_grant_origin";
+
 // True once the guest runtime has finished booting on this profile. Until
 // then every launch is a first run: the boot welcome hides the window caption
 // buttons and, after a delay, tells the user the first start takes longer.

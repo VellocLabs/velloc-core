@@ -100,10 +100,14 @@ class CloseRunningProductTest(unittest.TestCase):
       self.source = f.read()
     self.body = _function_body(self.source, 'CloseRunningProduct')
 
-  def test_runs_first_in_the_install_section(self):
+  def test_runs_before_any_step_that_changes_the_install(self):
     section = self.source.split('Section "Install"', 1)[1]
     calls = re.findall(r'^\s*Call (\w+)', section, re.MULTILINE)
-    self.assertEqual(calls[0], 'CloseRunningProduct')
+    # ConfirmBetaUninstall only reads the registry and asks; it may precede.
+    self.assertEqual(calls[:2], ['ConfirmBetaUninstall', 'CloseRunningProduct'])
+    confirm = _function_body(self.source, 'ConfirmBetaUninstall')
+    for write in ('ExecWait', 'WriteReg', 'DeleteReg', 'Delete ', 'RMDir'):
+      self.assertNotIn(write, confirm)
 
   def test_asks_before_closing_unless_silent(self):
     self.assertIsNotNone(self.body)
@@ -292,6 +296,159 @@ class InstallerChannelFromNameTest(unittest.TestCase):
   def test_other_names_select_nothing(self):
     for name in ('install.exe', 'Velloc Code Setup.exe', 'bet-a.exe'):
       self.assertEqual(self._channel_for(name), '[]', name)
+
+
+_BETA_REINSTALL_NSH = os.path.join(_HERE, 'beta_reinstall.nsh')
+
+
+class BetaUninstallStepTest(unittest.TestCase):
+  """A beta over the same or a newer install removes it interactively first."""
+
+  def setUp(self):
+    with open(_WRAPPER, encoding='utf-8') as f:
+      self.source = f.read()
+    self.confirm = _function_body(self.source, 'ConfirmBetaUninstall')
+    self.body = _function_body(self.source, 'UninstallSameOrNewerForBeta')
+    self.assertIsNotNone(self.confirm)
+    self.assertIsNotNone(self.body)
+
+  def test_asks_before_closing_and_uninstalls_before_the_other_steps(self):
+    calls = re.findall(r'^\s*Call (\w+)', _install_section(self.source),
+                       re.MULTILINE)
+    self.assertEqual(calls[:7], [
+        'ConfirmBetaUninstall', 'CloseRunningProduct',
+        'UninstallSameOrNewerForBeta', 'ClearBreakingInstallerVersionGate',
+        'UninstallLegacySchemeInstall', 'RecordInstallerChannel',
+        'SkipBrowserFirstRun'])
+    self.assertEqual(calls.count('ConfirmBetaUninstall'), 1)
+    self.assertEqual(calls.count('UninstallSameOrNewerForBeta'), 1)
+
+  def test_silent_install_skips_the_step(self):
+    reset = self.confirm.index('StrCpy $BetaUninstallConfirmed 0')
+    silent = re.search(r'\$\{If\} \$\{Silent\}\s*\n\s*Return\s*\n',
+                       self.confirm)
+    self.assertIsNotNone(silent, 'no ${Silent} guard returning early')
+    self.assertLess(reset, silent.start())
+    self.assertLess(silent.start(), self.confirm.index('READ_INSTALL_INFO'))
+
+  def test_gate_reads_the_name_installed_and_own_version(self):
+    self.assertIn('!insertmacro BETA_UNINSTALL_FIRST $R5 "$EXEFILE" "$R2" '
+                  '"${PRODUCT_VERSION}"', self.confirm)
+    gate = self.confirm.index('BETA_UNINSTALL_FIRST')
+    self.assertLess(self.confirm.index('!insertmacro READ_INSTALL_INFO'), gate)
+    self.assertRegex(self.confirm[gate:],
+                     r'^[^\n]*\n\s*\$\{If\} \$R5 != 1\s*\n\s*Return')
+
+  def test_uninstall_runs_only_after_ok(self):
+    ok = self.confirm.index('MB_OKCANCEL')
+    self.assertRegex(self.confirm[ok:],
+                     r'IDOK \+2\s*\n\s*Goto cancelled\s*\n'
+                     r'\s*StrCpy \$BetaUninstallConfirmed 1')
+    self.assertNotIn('ExecWait', self.confirm)
+    self.assertRegex(self.body, r'^\s*\$\{If\} \$BetaUninstallConfirmed != 1'
+                     r'\s*\n\s*Return')
+
+  def test_runs_the_recorded_uninstaller_interactively_and_waits(self):
+    self.assertIn("ExecWait '\"$R3\"$R4' $R6", self.body)
+    self.assertLess(self.body.index('!insertmacro READ_INSTALL_INFO'),
+                    self.body.index('ExecWait'))
+    self.assertNotIn('--force-uninstall', self.body)
+    self.assertNotIn('--delete-profile', self.body)
+
+  def test_still_installed_afterwards_stops_the_install(self):
+    after = self.body[self.body.index('ExecWait'):]
+    self.assertIn('!insertmacro READ_INSTALL_INFO', after)
+    self.assertRegex(after,
+                     r'(?s)\$\{If\} \$R2 != ""\s*\n.*?SetErrorLevel 1602'
+                     r'\s*\n\s*Abort')
+    self.assertNotIn('$R6 ==', after, 'removal must be judged by pv, not the '
+                     'exit code')
+    self.assertRegex(self.confirm, r'(?s)cancelled:.*SetErrorLevel 1602.*Abort')
+
+  def test_missing_uninstaller_stops_before_running_anything(self):
+    missing = self.confirm.index('${If} $R3 == ""')
+    self.assertLess(missing, self.confirm.index('MB_OKCANCEL'))
+    self.assertRegex(self.confirm[missing:],
+                     r'^[^\n]*\n\s*\$\{OrIfNot\} \$\{FileExists\} "\$R3"\s*\n',
+                     'a recorded uninstaller path that no longer exists must '
+                     'count as missing')
+    self.assertIn('Goto cancelled', self.confirm[missing:self.confirm.index(
+        '${EndIf}', missing)])
+
+  def test_legacy_step_keeps_its_silent_uninstall(self):
+    legacy = _function_body(self.source, 'UninstallLegacySchemeInstall')
+    self.assertIn("ExecWait '\"$R3\"$R4 --force-uninstall' $R6", legacy)
+
+@unittest.skipUnless(_find_makensis(), 'makensis not installed')
+class BetaUninstallFirstTest(unittest.TestCase):
+  """Runs BETA_UNINSTALL_FIRST in a probe installer under each name and pv."""
+
+  @classmethod
+  def setUpClass(cls):
+    cls.work = tempfile.mkdtemp()
+    probe = os.path.join(cls.work, 'probe.nsi')
+    with open(probe, 'w', encoding='utf-8') as f:
+      f.write('!addincludedir "%s"\n'
+              '!include "TextFunc.nsh"\n'
+              '!include "%s"\n'
+              'OutFile "probe.exe"\n'
+              'SilentInstall silent\n'
+              'RequestExecutionLevel user\n'
+              'Section\n'
+              '  FileOpen $3 "$EXEDIR\\in.txt" r\n'
+              '  FileRead $3 $1\n'
+              '  FileRead $3 $2\n'
+              '  FileClose $3\n'
+              '  ${TrimNewLines} $1 $1\n'
+              '  ${TrimNewLines} $2 $2\n'
+              '  !insertmacro BETA_UNINSTALL_FIRST $0 "$EXEFILE" "$1" "$2"\n'
+              '  FileOpen $3 "$EXEDIR\\out.txt" w\n'
+              '  FileWrite $3 "[$0]"\n'
+              '  FileClose $3\n'
+              'SectionEnd\n' % (_HERE, _BETA_REINSTALL_NSH))
+    result = subprocess.run([_find_makensis(), '/V2', probe],
+                            cwd=cls.work, capture_output=True, text=True,
+                            errors='replace')
+    assert result.returncode == 0, result.stdout + result.stderr
+    cls.probe = os.path.join(cls.work, 'probe.exe')
+
+  @classmethod
+  def tearDownClass(cls):
+    shutil.rmtree(cls.work)
+
+  def _gate(self, name, installed, version='1.150.3.7'):
+    run_dir = tempfile.mkdtemp(dir=self.work)
+    with open(os.path.join(run_dir, 'in.txt'), 'w', encoding='utf-8',
+              newline='\r\n') as f:
+      f.write('%s\n%s\n' % (installed, version))
+    exe = os.path.join(run_dir, name)
+    shutil.copy(self.probe, exe)
+    subprocess.run([exe], check=True, timeout=60)
+    with open(os.path.join(run_dir, 'out.txt'), encoding='utf-8') as f:
+      return f.read()
+
+  def test_beta_over_the_same_or_a_newer_version_uninstalls_first(self):
+    for installed in ('1.150.3.7', '1.150.3.8', '1.150.4.0', '1.151.0.0',
+                      '2.0.0.0', '1.150.10.0'):
+      self.assertEqual(self._gate('Velloc Code Setup Beta.exe', installed),
+                       '[1]', installed)
+
+  def test_beta_over_an_older_version_installs_as_usual(self):
+    for installed in ('1.150.3.6', '1.150.2.99', '1.149.9.9', '0.9.0.0'):
+      self.assertEqual(self._gate('install-beta.exe', installed), '[0]',
+                       installed)
+
+  def test_nothing_installed_installs_as_usual(self):
+    self.assertEqual(self._gate('install-beta.exe', ''), '[0]')
+
+  def test_legacy_scheme_install_is_left_to_the_legacy_step(self):
+    self.assertEqual(self._gate('install-beta.exe', '149.0.3.2'), '[0]')
+
+  def test_non_beta_installer_never_uninstalls_first(self):
+    for name in ('Velloc Code Setup.exe', 'bet-a.exe'):
+      for installed in ('1.150.3.7', '2.0.0.0'):
+        self.assertEqual(self._gate(name, installed), '[0]',
+                         (name, installed))
 
 
 _RUNNING_NSH = os.path.join(_HERE, 'running_product.nsh')

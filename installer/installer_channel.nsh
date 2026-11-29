@@ -4,6 +4,9 @@
 ;
 ; The runtime channel an installer's own file name selects (G-3).
 
+!ifndef INSTALLER_CHANNEL_NSH_INCLUDED
+!define INSTALLER_CHANNEL_NSH_INCLUDED
+
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
 ${StrStr}
@@ -15,3 +18,5 @@ ${StrStr}
     StrCpy ${_out} "beta"
   ${EndIf}
 !macroend
+
+!endif

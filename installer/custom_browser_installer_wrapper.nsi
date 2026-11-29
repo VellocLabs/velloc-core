@@ -8,6 +8,7 @@
 !include "LogicLib.nsh"
 !include "WordFunc.nsh"
 !include "installer_channel.nsh"
+!include "beta_reinstall.nsh"
 
 ; Signed copies of NSIS's plug-in DLLs (build.sh, velloc_sign_nsis_plugins).
 ; The installer unpacks its plug-ins into $PLUGINSDIR at run time, and the
@@ -119,6 +120,7 @@ Var MiniExit
 Var InstallerChannel
 Var ProductDir
 Var RunningPids
+Var BetaUninstallConfirmed
 
 ; The Uninstall registry subkey is named after the install path component
 ; (kProductPathName = "Velloc"), not the display name ${PRODUCT_NAME} ("Velloc
@@ -187,6 +189,63 @@ Function UninstallLegacySchemeInstall
     ${EndIf}
   ${EndIf}
   DetailPrint "Legacy install removed."
+FunctionEnd
+
+; A beta installer (file name contains "beta") that finds the same or a newer
+; composed-scheme version installed opens that install's own uninstaller, with
+; its confirmation dialog, and waits for the user to remove it before going on.
+; ConfirmBetaUninstall asks before a running product is closed, so a Cancel
+; leaves it running; UninstallSameOrNewerForBeta then runs the uninstaller.
+; Removal is verified by re-reading `pv`; while the product is still installed
+; the install stops. A legacy-scheme install is left to
+; UninstallLegacySchemeInstall. A silent install skips this step: there is no
+; one to answer the dialog.
+Function ConfirmBetaUninstall
+  StrCpy $BetaUninstallConfirmed 0
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  !insertmacro READ_INSTALL_INFO
+  !insertmacro BETA_UNINSTALL_FIRST $R5 "$EXEFILE" "$R2" "${PRODUCT_VERSION}"
+  ${If} $R5 != 1
+    Return
+  ${EndIf}
+
+  DetailPrint "Found ${PRODUCT_NAME} $R2, the same as or newer than this beta (${PRODUCT_VERSION})."
+  ${If} $R3 == ""
+  ${OrIfNot} ${FileExists} "$R3"
+    MessageBox MB_ICONSTOP "${PRODUCT_NAME} $R2 is installed, the same as or newer than this beta (${PRODUCT_VERSION}), and its uninstaller cannot be found. Uninstall ${PRODUCT_NAME} from Windows Settings, then run this installer again."
+    Goto cancelled
+  ${EndIf}
+  MessageBox MB_ICONINFORMATION|MB_OKCANCEL "${PRODUCT_NAME} $R2 is installed, the same as or newer than this beta (${PRODUCT_VERSION}). Setup will open its uninstaller now; the beta installs once it has been removed." IDOK +2
+  Goto cancelled
+  StrCpy $BetaUninstallConfirmed 1
+  Return
+
+  cancelled:
+  DetailPrint "Cancelled: ${PRODUCT_NAME} is still installed."
+  SetErrorLevel 1602
+  Abort
+FunctionEnd
+
+Function UninstallSameOrNewerForBeta
+  ${If} $BetaUninstallConfirmed != 1
+    Return
+  ${EndIf}
+  !insertmacro READ_INSTALL_INFO
+  DetailPrint "Waiting for ${PRODUCT_NAME} $R2 to be uninstalled..."
+  ; $R4 (UninstallArguments) is registry-recorded, e.g. " --uninstall". No
+  ; forcing flag: the user confirms in the product's own dialog.
+  ExecWait '"$R3"$R4' $R6
+
+  !insertmacro READ_INSTALL_INFO
+  ${If} $R2 != ""
+    MessageBox MB_ICONSTOP "${PRODUCT_NAME} $R2 is still installed, so this beta was not installed. Run this installer again and confirm the uninstall, or uninstall ${PRODUCT_NAME} from Windows Settings first."
+    DetailPrint "Cancelled: ${PRODUCT_NAME} is still installed."
+    SetErrorLevel 1602
+    Abort
+  ${EndIf}
+  DetailPrint "${PRODUCT_NAME} uninstalled."
 FunctionEnd
 
 ; Chromium refuses to see this product's versions as newer than its own baked-in
@@ -370,7 +429,9 @@ Function CloseRunningProduct
 FunctionEnd
 
 Section "Install"
+  Call ConfirmBetaUninstall
   Call CloseRunningProduct
+  Call UninstallSameOrNewerForBeta
   Call ClearBreakingInstallerVersionGate
   Call UninstallLegacySchemeInstall
   Call RecordInstallerChannel

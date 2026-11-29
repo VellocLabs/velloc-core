@@ -3,6 +3,7 @@
 #include <array>
 #include <utility>
 
+#include "base/command_line.h"
 #include "base/values.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_memory_purge_gate.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_render_cache_hooks.h"
@@ -156,6 +157,21 @@ base::ListValue BuildStringList(const std::array<const char*, N>& entries) {
 
 }  // namespace
 
+void ApplyCommandLineHostFeatures(bool release_build,
+                                  const base::CommandLine& command_line,
+                                  NexusHostFeatures& features) {
+  features.e2e_test_surfaces =
+      !release_build || command_line.HasSwitch(kReleaseE2eSwitch);
+}
+
+bool IsReleaseBuild() {
+#if defined(NDEBUG)
+  return true;
+#else
+  return false;
+#endif
+}
+
 base::DictValue BuildNexusHostManifest(base::DictValue agent_config,
                                        const NexusHostFeatures& features) {
   base::DictValue manifest;
@@ -201,6 +217,11 @@ base::DictValue BuildNexusHostManifest(base::DictValue agent_config,
   // stepTimeoutSec, model, …). The guest applies this once after building
   // the runtime; later changes arrive live via `session.applyAgentConfig`.
   manifest.Set("agentConfig", std::move(agent_config));
+
+  // Optional: absent means the guest publishes no test-only surfaces.
+  if (features.e2e_test_surfaces) {
+    manifest.Set("e2eTestSurfaces", true);
+  }
 
   // No tool definitions here: the runtime defines the host tools itself and
   // offers them by `capabilities` (and `exec.listShells` for the shells).

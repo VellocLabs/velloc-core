@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
@@ -45,6 +46,9 @@ std::string BuildPanelBridgeAttachMessage() {
 NexusHostFeatures ProbeHostFeatures() {
   NexusHostFeatures features;
   features.pty_supported = PtyConsoleHost::Get().available();
+  ApplyCommandLineHostFeatures(IsReleaseBuild(),
+                               *base::CommandLine::ForCurrentProcess(),
+                               features);
   return features;
 }
 

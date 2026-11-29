@@ -1508,6 +1508,7 @@ source_set("unit_tests") {
     "api/web_window/sign_in_window_unittest.cc",
     "launcher/nexus_background_mode_manager_unittest.cc",
     "nexus_bridge_bootstrap_host_unittest.cc",
+    "nexus_host_manifest_unittest.cc",
     "nexus_guest_config_unittest.cc",
     "nexus_runtime_network_grant_unittest.cc",
     "panel/nexus_app_page_frame_guard_unittest.cc",

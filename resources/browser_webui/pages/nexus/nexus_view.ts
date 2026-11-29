@@ -32,10 +32,6 @@ const DISMISS_BOOT_WELCOME_FALLBACK_MS = 25_000;
 // to the first-run patience note.
 const FIRST_RUN_NOTE_DELAY_MS = 10_000;
 
-// Fired on <nexus-view> when the boot welcome goes away for any reason: the
-// guest is ready, the fallback fired, or the recovery overlay took over.
-export const BOOT_WELCOME_CLOSED_EVENT = 'nexus-boot-welcome-closed';
-
 export class NexusViewElement extends CrLitElement {
   static get is() {
     return 'nexus-view';
@@ -259,7 +255,6 @@ export class NexusViewElement extends CrLitElement {
   // Runs once, when bootWelcomeDismissed_ latches.
   private onBootWelcomeClosed_() {
     this.clearFirstRunNoteTimer_();
-    this.dispatchEvent(new CustomEvent(BOOT_WELCOME_CLOSED_EVENT));
   }
 
   private clearFirstRunNoteTimer_() {

@@ -255,8 +255,8 @@ CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
   // page can read it synchronously at boot via loadTimeData.getString().
   html_source->AddString("customBrowserNexusGuestUrl",
                          nexus::GetResolvedNexusGuestURL(profile).spec());
-  // Read by <nexus-view> at boot: on a first run the boot welcome hides the
-  // window caption buttons and shows the first-run patience note.
+  // Read by <nexus-view> at boot: on a first run the boot welcome shows the
+  // first-run patience note and the guest's ready signal records the boot.
   html_source->AddBoolean("customBrowserNexusFirstRun",
                           nexus::IsNexusRuntimeFirstRun(profile));
 

@@ -160,16 +160,7 @@ base::ListValue BuildStringList(const std::array<const char*, N>& entries) {
 void ApplyCommandLineHostFeatures(bool release_build,
                                   const base::CommandLine& command_line,
                                   NexusHostFeatures& features) {
-  features.e2e_test_surfaces =
-      !release_build || command_line.HasSwitch(kReleaseE2eSwitch);
-}
-
-bool IsReleaseBuild() {
-#if defined(NDEBUG)
-  return true;
-#else
-  return false;
-#endif
+  features.e2e_test_surfaces = IsReleaseE2eOpenFor(release_build, command_line);
 }
 
 base::DictValue BuildNexusHostManifest(base::DictValue agent_config,

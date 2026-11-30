@@ -648,6 +648,18 @@ source_set("memory_purge_gate") {
   deps = [ "//base" ]
 }
 
+# The release e2e launch switch and what it opens on the host: the top-chrome
+# page's DevTools (consulted from the guarded hook in
+# chrome/browser/devtools/devtools_availability_checker.cc). Base only.
+source_set("release_e2e_switch") {
+  sources = [
+    "nexus_release_e2e_switch.cc",
+    "nexus_release_e2e_switch.h",
+  ]
+
+  deps = [ "//base" ]
+}
+
 # The installer's one-shot channel marker → `nexus.webapp_url` (G-3); base +
 # prefs only, so the lite binary tests it.
 source_set("installer_channel") {
@@ -923,6 +935,9 @@ source_set("bridge") {
   ]
 
   public_deps = [
+    # nexus_host_manifest.h carries the release e2e switch.
+    ":release_e2e_switch",
+
     # NexusShellServiceLauncher: process_tool.h and the shell adapter include
     # it; consumers of bridge get it transitively.
     ":shell_launcher",
@@ -1397,6 +1412,7 @@ source_set("unit_tests_lite") {
     "nexus_guest_menu_model_unittest.cc",
     "nexus_installer_channel_unittest.cc",
     "api/app_info/nexus_memory_purge_gate_unittest.cc",
+    "nexus_release_e2e_switch_unittest.cc",
     "nexus_secret_crypt_unittest.cc",
     "permissions/nexus_permission_manager_unittest.cc",
     "remote_access/nexus_remote_access_clients_unittest.cc",
@@ -1417,6 +1433,7 @@ source_set("unit_tests_lite") {
     ":observation_index",
     ":installer_channel",
     ":memory_purge_gate",
+    ":release_e2e_switch",
 
     # nexus_fs_watcher_unittest.cc — the fs.watch core (//base only).
     ":fs",

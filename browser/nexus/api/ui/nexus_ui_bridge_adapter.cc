@@ -7,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/command_line.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -41,6 +42,7 @@
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "custom_browser/ui/view/custom_browser_view.h"
 #include "custom_browser/ui/view/custom_browser_window_util.h"
 #include "custom_browser/ui/web_ui/custom_browser_webui_view.h"
@@ -447,6 +449,17 @@ void NexusUiBridgeAdapter::HandleOpenSessionTabOnUI(
     tracker->NotifyTabBound(contents);
   }
   std::move(done).SuccessVoid();
+}
+
+std::optional<base::FilePath> ResolveRevealSink(
+    bool release_build,
+    const base::CommandLine& command_line,
+    const std::optional<std::string>& sink_var) {
+  if (!IsReleaseE2eOpenFor(release_build, command_line) ||
+      !sink_var.has_value() || sink_var->empty()) {
+    return std::nullopt;
+  }
+  return base::FilePath::FromUTF8Unsafe(*sink_var);
 }
 
 std::optional<GURL> ResolveTypedAddress(const std::string& text) {
@@ -1114,21 +1127,19 @@ void NexusUiBridgeAdapter::HandleRevealProjectFolderOnUI(
   }
   const base::FilePath path = base::FilePath::FromUTF8Unsafe(input.path);
 
-  // Test seam: e2e can't observe a native OS file-manager window, so when
-  // NEXUS_E2E_REVEAL_SINK is set we record the revealed path to that file
-  // instead of opening Explorer/Finder. Production never sets this var. The
-  // write is blocking, so it must run on a MayBlock thread pool (not the UI
-  // thread); the e2e polls the sink file for the result.
+  // The sink write is blocking, so it runs on a MayBlock thread pool, not the
+  // UI thread; the e2e polls the sink file for the result.
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  if (std::optional<std::string> sink = env->GetVar("NEXUS_E2E_REVEAL_SINK");
-      sink.has_value() && !sink->empty()) {
+  if (std::optional<base::FilePath> sink = ResolveRevealSink(
+          IsReleaseBuild(), *base::CommandLine::ForCurrentProcess(),
+          env->GetVar(kRevealSinkEnvVar))) {
     base::ThreadPool::PostTask(
         FROM_HERE, {base::MayBlock()},
         base::BindOnce(
             [](base::FilePath sink_path, std::string data) {
               base::WriteFile(sink_path, data);
             },
-            base::FilePath::FromUTF8Unsafe(*sink), input.path));
+            *std::move(sink), input.path));
     std::move(done).SuccessVoid();
     return;
   }

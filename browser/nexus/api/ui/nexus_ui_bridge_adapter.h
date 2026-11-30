@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -14,6 +15,10 @@
 #include "url/gurl.h"
 
 class Profile;
+
+namespace base {
+class CommandLine;
+}  // namespace base
 
 namespace blink {
 class MessagePortDescriptor;
@@ -61,6 +66,20 @@ message_center::Notification BuildNexusToastNotification(
 // back to the page's clipboard paths. Exposed for the unit test.
 void WriteNexusClipboardText(const std::string& text,
                              base::OnceCallback<void(bool)> done);
+
+// Environment variable naming the file that ui.revealProjectFolder writes the
+// revealed path to instead of opening the OS file manager (e2e only).
+inline constexpr char kRevealSinkEnvVar[] = "NEXUS_E2E_REVEAL_SINK";
+
+// Security: the reveal sink is a test seam. It is honoured on a debug build,
+// and on a release build only when `command_line` carries the release e2e
+// switch; otherwise this returns nullopt and the folder opens in the OS file
+// manager. An unset or empty `sink_var` is nullopt too. Exposed for the unit
+// test.
+std::optional<base::FilePath> ResolveRevealSink(
+    bool release_build,
+    const base::CommandLine& command_line,
+    const std::optional<std::string>& sink_var);
 
 // The address field's text as a navigable http/https URL: a scheme-less host
 // gains https, a bare word or anything that fixes up to another scheme is

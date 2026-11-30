@@ -7,9 +7,12 @@
 #include <optional>
 #include <string>
 
+#include "base/command_line.h"
+#include "base/files/file_path.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "custom_browser/common/branding_constants.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -55,6 +58,51 @@ TEST(NexusNotificationBrandingTest, ToastHeaderUsesBrandedProductName) {
   EXPECT_EQ(without_title.display_source(), product_name);
   EXPECT_EQ(without_title.title(), product_name);
   EXPECT_EQ(without_title.id(), "nexus.default");
+}
+
+// ui.revealProjectFolder's sink: a release build honours the env var only
+// with the release e2e switch on the command line; without it the folder
+// opens in the OS file manager. A debug build always honours it.
+base::CommandLine CommandLineWith(bool release_e2e_switch) {
+  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+  command_line.AppendSwitch("some-other-switch");
+  if (release_e2e_switch) {
+    command_line.AppendSwitch(kReleaseE2eSwitch);
+  }
+  return command_line;
+}
+
+TEST(NexusRevealSinkTest, ReleaseHonoursTheSinkWithTheSwitch) {
+  const std::optional<base::FilePath> sink =
+      ResolveRevealSink(/*release_build=*/true, CommandLineWith(true),
+                        std::string("C:\\tmp\\reveal.txt"));
+  ASSERT_TRUE(sink.has_value());
+  EXPECT_EQ(*sink, base::FilePath(FILE_PATH_LITERAL("C:\\tmp\\reveal.txt")));
+}
+
+TEST(NexusRevealSinkTest, ReleaseIgnoresTheSinkWithoutTheSwitch) {
+  EXPECT_FALSE(ResolveRevealSink(/*release_build=*/true, CommandLineWith(false),
+                                 std::string("C:\\tmp\\reveal.txt"))
+                   .has_value());
+}
+
+TEST(NexusRevealSinkTest, DebugHonoursTheSinkWithoutTheSwitch) {
+  EXPECT_TRUE(ResolveRevealSink(/*release_build=*/false,
+                                CommandLineWith(false),
+                                std::string("C:\\tmp\\reveal.txt"))
+                  .has_value());
+}
+
+TEST(NexusRevealSinkTest, UnsetOrEmptyVariableOpensTheFileManager) {
+  EXPECT_FALSE(ResolveRevealSink(/*release_build=*/true, CommandLineWith(true),
+                                 std::nullopt)
+                   .has_value());
+  EXPECT_FALSE(ResolveRevealSink(/*release_build=*/false,
+                                 CommandLineWith(false), std::string())
+                   .has_value());
+  EXPECT_FALSE(ResolveRevealSink(/*release_build=*/true, CommandLineWith(true),
+                                 std::string())
+                   .has_value());
 }
 
 // ui.writeClipboard (a mod's `$.ui.copy`): the text lands on the copy/paste

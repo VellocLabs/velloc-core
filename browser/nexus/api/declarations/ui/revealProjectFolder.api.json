@@ -1,7 +1,7 @@
 {
   "$schema": "../../../codegen/api_schema.json",
   "name": "revealProjectFolder",
-  "description": "Reveal a project folder in the native OS file manager (Explorer / Finder) via platform_util::ShowItemInFolder, for the composer folder chip's 'Show in Explorer' action. Test seam: when the NEXUS_E2E_REVEAL_SINK environment variable is set, the handler writes the path to that file instead of opening the file manager (Playwright cannot observe a native OS window).",
+  "description": "Reveal a project folder in the native OS file manager (Explorer / Finder) via platform_util::ShowItemInFolder, for the composer folder chip's 'Show in Explorer' action. Test seam: when the NEXUS_E2E_REVEAL_SINK environment variable is set, the handler writes the path to that file instead of opening the file manager (Playwright cannot observe a native OS window). A release build honours the variable only when launched with --velloc-release-e2e; a debug build always does.",
   "inputs": [
     {
       "name": "path",

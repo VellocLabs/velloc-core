@@ -4,11 +4,15 @@
 
 #include "custom_browser/browser/nexus/remote_access/nexus_remote_access_service.h"
 
+#include <string.h>
+
 #include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
 
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
@@ -25,6 +29,8 @@
 #include "custom_browser/browser/nexus/api/llm/llm_pref_names.h"
 #include "custom_browser/browser/nexus/api/llm/llm_pref_registration.h"
 #include "custom_browser/browser/nexus/nexus_test_support.h"
+#include "custom_browser/browser/nexus/boot_bundle/boot_bundle_index.h"
+#include "custom_browser/browser/nexus/boot_bundle/boot_bundle_store.h"
 #include "custom_browser/browser/nexus/remote_access/nexus_remote_access_clients.h"
 #include "custom_browser/browser/nexus/remote_access/nexus_remote_access_listener.h"
 #include "custom_browser/browser/nexus/nexus_interface_version.h"
@@ -38,6 +44,7 @@
 #include "net/socket/tcp_client_socket.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 
 namespace nexus::remote_access {
 namespace {
@@ -315,6 +322,138 @@ TEST_F(NexusRemoteAccessServiceTest, ProxyRequestIsAnsweredNotCrashed) {
   const bool proxied_upstream =
       lower.find("content-type:") != std::string::npos;
   EXPECT_TRUE(proxy_502 || proxied_upstream) << response;
+}
+
+// A remote opening the bundled build's entry gets the installer's copy, so
+// the page loads when the bundled build was never deployed (F-33, F-24). A
+// fixed file a deploy may change still follows the deployed site.
+TEST_F(NexusRemoteAccessServiceTest, BundledBuildEntryIsServedFromTheBundle) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath data = dir.GetPath().AppendASCII("boot_bundle.dat");
+  const std::string html = "<html>bundled-entry</html>";
+  const std::string logo = "bundled-logo";
+  const std::string phone = "<html>bundled-phone</html>";
+  ASSERT_TRUE(base::WriteFile(data, html + logo + phone));
+  const std::string base_path =
+      "/runtime/v" + base::NumberToString(kNexusInterfaceVersion) + "/";
+  std::optional<BootBundleIndex> index = BootBundleIndex::Parse(
+      R"({"format":1,"buildTimeMs":1758774728561,"base":")" + base_path +
+          R"(","origins":["https://beta.velloc.app"],"files":[
+            {"path":"index.html","offset":0,"size":)" +
+          base::NumberToString(html.size()) +
+          R"(,"type":"text/html"},
+            {"path":"product_logo_128.png","offset":)" +
+          base::NumberToString(html.size()) + R"(,"size":)" +
+          base::NumberToString(logo.size()) + R"(,"type":"image/png"},
+            {"path":"mobile.html","offset":)" +
+          base::NumberToString(html.size() + logo.size()) + R"(,"size":)" +
+          base::NumberToString(phone.size()) + R"(,"type":"text/html"}]})",
+      html.size() + logo.size() + phone.size());
+  ASSERT_TRUE(index);
+  BootBundleStore store;
+  store.SetForTesting(std::move(*index), data);
+  BootBundleStore::SetGlobal(&store);
+  absl::Cleanup reset_store = [] { BootBundleStore::SetGlobal(nullptr); };
+
+  std::unique_ptr<TestingProfile> profile = CreateProfile();
+  // An https guest origin the bundle serves.
+  profile->GetPrefs()->SetString(prefs::kNexusWebappUrl,
+                                 "https://beta.velloc.app/");
+  NexusRemoteAccessService& service = GetRemoteAccessService(profile.get());
+  service.Configure(/*enabled=*/true, /*bind_address=*/"127.0.0.1", /*port=*/0);
+  const RemoteAccessStatus status = WaitUntilSettled(service);
+  ASSERT_EQ(status.state, ListenerState::kListening);
+  const uint16_t port = static_cast<uint16_t>(status.port);
+
+  auto sync = [](auto op) {
+    base::RunLoop loop;
+    int result = net::ERR_IO_PENDING;
+    const int rv = op(base::BindLambdaForTesting([&](int r) {
+      result = r;
+      loop.Quit();
+    }));
+    if (rv != net::ERR_IO_PENDING) {
+      return rv;
+    }
+    loop.Run();
+    return result;
+  };
+  // One GET on its own connection; the head and as much body as the
+  // response's Content-Length names.
+  auto get = [&](const std::string& path) {
+    net::TCPClientSocket socket(
+        net::AddressList(
+            net::IPEndPoint(net::IPAddress::IPv4Localhost(), port)),
+        nullptr, nullptr, nullptr, net::NetLogSource(),
+        net::handles::kInvalidNetworkHandle);
+    std::string response;
+    if (sync([&](net::CompletionOnceCallback cb) {
+          return socket.Connect(std::move(cb));
+        }) != net::OK) {
+      return response;
+    }
+    const std::string request = "GET " + path +
+                                " HTTP/1.1\r\nHost: 127.0.0.1:" +
+                                base::NumberToString(port) + "\r\n\r\n";
+    auto write_buffer = base::MakeRefCounted<net::StringIOBuffer>(request);
+    if (sync([&](net::CompletionOnceCallback cb) {
+          return socket.Write(write_buffer.get(), request.size(),
+                              std::move(cb), TRAFFIC_ANNOTATION_FOR_TESTS);
+        }) != static_cast<int>(request.size())) {
+      return response;
+    }
+    auto read_buffer = base::MakeRefCounted<net::IOBufferWithSize>(4096);
+    for (;;) {
+      const size_t head_end = response.find("\r\n\r\n");
+      if (head_end != std::string::npos) {
+        const std::string lower = base::ToLowerASCII(response.substr(0, head_end));
+        const size_t at = lower.find("content-length:");
+        size_t length = 0;
+        if (at != std::string::npos) {
+          const size_t value = at + strlen("content-length:");
+          base::StringToSizeT(
+              base::TrimWhitespaceASCII(
+                  lower.substr(value, lower.find("\r\n", value) - value),
+                  base::TRIM_ALL),
+              &length);
+        }
+        if (response.size() >= head_end + 4 + length) {
+          return response;
+        }
+      }
+      const int read = sync([&](net::CompletionOnceCallback cb) {
+        return socket.Read(read_buffer.get(), read_buffer->size(),
+                           std::move(cb));
+      });
+      if (read <= 0) {
+        return response;
+      }
+      response.append(read_buffer->data(), static_cast<size_t>(read));
+    }
+  };
+
+  const std::string entry = get(base_path + "b/20250925T043208561Z/");
+  EXPECT_NE(entry.find("HTTP/1.1 200"), std::string::npos) << entry;
+  EXPECT_NE(base::ToLowerASCII(entry).find("content-type:text/html"),
+            std::string::npos)
+      << entry;
+  EXPECT_NE(base::ToLowerASCII(entry).find("immutable"), std::string::npos)
+      << entry;
+  EXPECT_NE(entry.find("bundled-entry"), std::string::npos) << entry;
+
+  const std::string phone_entry =
+      get(base_path + "b/20250925T043208561Z/mobile.html");
+  EXPECT_NE(phone_entry.find("HTTP/1.1 200"), std::string::npos) << phone_entry;
+  EXPECT_NE(base::ToLowerASCII(phone_entry).find("content-type:text/html"),
+            std::string::npos)
+      << phone_entry;
+  EXPECT_NE(phone_entry.find("bundled-phone"), std::string::npos)
+      << phone_entry;
+
+  const std::string fixed = get(base_path + "product_logo_128.png");
+  EXPECT_NE(fixed.find("HTTP/1.1 "), std::string::npos) << fixed;
+  EXPECT_EQ(fixed.find("bundled-logo"), std::string::npos) << fixed;
 }
 
 // A subscriber must not keep the address refresh spinning. The earlier event

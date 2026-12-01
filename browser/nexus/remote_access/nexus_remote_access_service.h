@@ -171,6 +171,18 @@ class NexusRemoteAccessService {
                           std::string if_none_match,
                           std::string if_modified_since,
                           NexusRemoteAccessListener::ProxyDoneCallback done);
+  // The network leg of HandleProxyRequest.
+  void StartProxyFetch(std::string url_path,
+                       std::string if_none_match,
+                       std::string if_modified_since,
+                       NexusRemoteAccessListener::ProxyDoneCallback done);
+  // Answers from the boot bundle's bytes; a failed read goes to the network.
+  void OnBundleRead(std::string url_path,
+                    std::string mime_type,
+                    std::string if_none_match,
+                    std::string if_modified_since,
+                    NexusRemoteAccessListener::ProxyDoneCallback done,
+                    std::optional<std::string> bytes);
   void OnProxyComplete(const std::string& fetch_key,
                        std::optional<std::string> body);
 

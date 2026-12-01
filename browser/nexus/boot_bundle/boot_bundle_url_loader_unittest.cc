@@ -39,6 +39,8 @@ namespace {
 constexpr char kGuestUrl[] = "https://app.velloc.app/v1/";
 constexpr char kChunkUrl[] = "https://app.velloc.app/v1/assets/main-abc123.js";
 constexpr char kOtherUrl[] = "https://app.velloc.app/v1/managed-binaries.json";
+constexpr char kEntryUrl[] =
+    "https://app.velloc.app/v1/b/20250925T043208561Z/?nexus=1";
 constexpr int64_t kBuildTimeMs = 1758774728561;
 
 // Stands in for the network-side factory: a request carrying
@@ -200,6 +202,31 @@ TEST_F(BootBundleURLLoaderTest, NetworkAndCacheOnlyModesPassThroughUnchanged) {
   EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_ONLY_FROM_CACHE).error,
             net::ERR_CACHE_MISS);
   EXPECT_EQ(target_.load_flags.size(), 4u);
+}
+
+TEST_F(BootBundleURLLoaderTest, ReloadOfAnImmutableUrlIsServedFromTheBundle) {
+  // A cached copy (possibly a stale error) is not what a reload gets.
+  target_.cached = {kEntryUrl, kChunkUrl};
+  for (int flags : {net::LOAD_VALIDATE_CACHE, net::LOAD_BYPASS_CACHE}) {
+    for (auto [url, body] : {std::pair{kEntryUrl, "<html>ok"},
+                             std::pair{kChunkUrl, "console.log(1)"}}) {
+      target_.load_flags.clear();
+      Result result = Fetch(url, flags);
+      EXPECT_EQ(result.error, net::OK) << url;
+      EXPECT_EQ(result.body, body) << url;
+      EXPECT_TRUE(target_.load_flags.empty()) << url;
+    }
+  }
+  EXPECT_EQ(Fetch(kEntryUrl, net::LOAD_DISABLE_CACHE).body, "network");
+}
+
+TEST_F(BootBundleURLLoaderTest, ReloadOfAMutableUrlGoesToTheNetwork) {
+  for (int flags : {net::LOAD_VALIDATE_CACHE, net::LOAD_BYPASS_CACHE}) {
+    target_.load_flags.clear();
+    EXPECT_EQ(Fetch(kGuestUrl, flags).body, "network");
+    ASSERT_EQ(target_.load_flags.size(), 1u);
+    EXPECT_EQ(target_.load_flags[0], flags);
+  }
 }
 
 TEST_F(BootBundleURLLoaderTest, ForceCacheMissIsServedFromTheBundle) {

@@ -593,10 +593,13 @@ void NexusRemoteAccessListener::Core::CompleteProxyRequest(
   }
   // Content-Encoding was dropped by the service (SimpleURLLoader already
   // decompressed); Content-Length is recomputed by SetBody.
+  // An untyped error or empty answer is labelled text, so a browser shows it
+  // instead of downloading it.
   const auto ctype = headers.find("content-type");
-  response.SetBody(body, ctype != headers.end()
-                             ? ctype->second
-                             : "application/octet-stream");
+  const bool plain = status >= 400 || body.empty();
+  response.SetBody(body, ctype != headers.end() ? ctype->second
+                         : plain               ? "text/plain; charset=utf-8"
+                                               : "application/octet-stream");
   // net::HttpServer refuses (and closes the connection on) a write above the
   // connection's send-buffer limit, 1 MiB by default — smaller than plenty of
   // bundle chunks. Keep-alive can queue several responses on one connection,

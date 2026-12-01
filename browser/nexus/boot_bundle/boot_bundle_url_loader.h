@@ -27,12 +27,15 @@ class BootBundleStore;
 // force-cache mode is first sent with only-from-cache flags, so a cached copy
 // is returned exactly as before and the network is never touched. On a cache
 // miss the bundled bytes answer it; when the bundle cannot, the original
-// request goes to the network unchanged. Every other request passes through,
-// including no-cache, reload and only-if-cached requests (the background
-// updater's manifest and HTML checks), and every URL the bundle lacks, so a
+// request goes to the network unchanged. A no-cache or reload GET for a URL no
+// deploy changes (a hashed asset, the bundled build's entry or its phone
+// entry) is answered from the bundle without asking the cache. Every other
+// request passes through, including no-cache and reload requests for any
+// other URL (the background updater's manifest and HTML checks),
+// only-if-cached and no-store requests, and every URL the bundle lacks, so a
 // new build still fills the HTTP cache from the network.
 
-// True when `request` takes the cache-first path.
+// True when the bundle may answer `request`.
 bool ShouldTryBootBundle(const BootBundleStore& store,
                          const network::ResourceRequest& request);
 

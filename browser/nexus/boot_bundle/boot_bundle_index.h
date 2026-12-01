@@ -26,6 +26,9 @@ struct BootBundleEntry {
   std::string mime_type;
 };
 
+// True for a type served with `charset=utf-8`.
+bool IsBootBundleTextType(std::string_view mime_type);
+
 // Contract: the parsed index of the guest boot bundle (F-33), the copy of one
 // web runtime build shipped next to chrome.dll. Lookup maps a request URL to
 // an entry only for an exact listed path under `base` on a listed https
@@ -44,8 +47,15 @@ class BootBundleIndex {
                                               uint64_t data_size);
 
   // The entry serving `url`, or null. The directory URL `<base>` maps to
-  // `index.html`; the query and fragment are ignored.
+  // `index.html`, and so does this build's immutable entry
+  // `<base>b/<buildKey>/` (or its `index.html`), whose key is `buildTimeMs`
+  // as `YYYYMMDDTHHMMSSmmmZ`; that entry's `mobile.html` maps to the phone
+  // entry (F-24). The query and fragment are ignored.
   const BootBundleEntry* Lookup(const GURL& url) const;
+
+  // Like Lookup, but only for a URL whose bytes no deploy changes: a
+  // content-hashed `assets/` file or this build's immutable entry.
+  const BootBundleEntry* LookupImmutable(const GURL& url) const;
 
   // The network-failure fallback for `url` (exact match, fragment ignored),
   // or null.
@@ -59,7 +69,13 @@ class BootBundleIndex {
   base::Time build_time() const { return build_time_; }
 
  private:
+  // Lookup's match; `immutable`, when given, says whether it is one of
+  // LookupImmutable's URLs.
+  const BootBundleEntry* Find(const GURL& url, bool* immutable) const;
+
   std::string base_;
+  // `b/<buildKey>/`, relative to `base_`.
+  std::string entry_dir_;
   std::set<url::Origin> origins_;
   std::map<std::string, BootBundleEntry, std::less<>> files_;
   std::map<std::string, BootBundleEntry, std::less<>> fallback_;

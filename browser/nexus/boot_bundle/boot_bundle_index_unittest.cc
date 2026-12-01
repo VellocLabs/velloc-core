@@ -24,6 +24,19 @@ constexpr char kIndex[] = R"({
   ]
 })";
 
+constexpr char kIndexWithPhone[] = R"({
+  "format": 1,
+  "buildTimeMs": 1758774728561,
+  "base": "/v1/",
+  "origins": ["https://app.velloc.app", "https://beta.velloc.app"],
+  "files": [
+    {"path": "index.html", "offset": 0, "size": 10, "type": "text/html"},
+    {"path": "assets/main-abc123.js", "offset": 10, "size": 5,
+     "type": "text/javascript"},
+    {"path": "mobile.html", "offset": 15, "size": 3, "type": "text/html"}
+  ]
+})";
+
 TEST(BootBundleIndexTest, DirectoryUrlMapsToIndexHtml) {
   std::optional<BootBundleIndex> index = BootBundleIndex::Parse(kIndex, 15);
   ASSERT_TRUE(index);
@@ -56,6 +69,68 @@ TEST(BootBundleIndexTest, RejectsUrlsOutsideTheBundle) {
       index->Lookup(GURL("https://app.velloc.app/v1/assets/other-1.js")));
   EXPECT_FALSE(index->Lookup(
       GURL("https://app.velloc.app/v1/../v1/assets/missing.js")));
+}
+
+TEST(BootBundleIndexTest, BuildEntryMapsToIndexHtml) {
+  std::optional<BootBundleIndex> index = BootBundleIndex::Parse(kIndex, 15);
+  ASSERT_TRUE(index);
+  for (const char* url : {"https://beta.velloc.app/v1/b/20250925T043208561Z/",
+                          "https://beta.velloc.app/v1/b/20250925T043208561Z/"
+                          "index.html"}) {
+    const BootBundleEntry* entry = index->Lookup(GURL(url));
+    ASSERT_TRUE(entry) << url;
+    EXPECT_EQ(entry->offset, 0u) << url;
+  }
+  EXPECT_FALSE(index->Lookup(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208562Z/")));
+  EXPECT_FALSE(index->Lookup(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208561Z/other.html")));
+  EXPECT_FALSE(index->Lookup(GURL(
+      "https://beta.velloc.app/v1/b/20250925T043208561Z/mobile.html/x")));
+  EXPECT_FALSE(index->Lookup(GURL(
+      "https://beta.velloc.app/v1/b/20250925T043208561Z/assets/main-abc123.js")));
+  EXPECT_FALSE(
+      index->Lookup(GURL("https://beta.velloc.app/v1/b/20250925T043208561Z")));
+}
+
+TEST(BootBundleIndexTest, BuildEntryServesThePhoneEntry) {
+  std::optional<BootBundleIndex> index =
+      BootBundleIndex::Parse(kIndexWithPhone, 18);
+  ASSERT_TRUE(index);
+  const BootBundleEntry* entry = index->LookupImmutable(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208561Z/mobile.html"));
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(entry->offset, 15u);
+  EXPECT_TRUE(index->Lookup(GURL("https://beta.velloc.app/v1/mobile.html")));
+  EXPECT_FALSE(
+      index->LookupImmutable(GURL("https://beta.velloc.app/v1/mobile.html")));
+  EXPECT_FALSE(index->Lookup(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208562Z/mobile.html")));
+  // A bundle packed without the phone entry has nothing to answer with.
+  std::optional<BootBundleIndex> without = BootBundleIndex::Parse(kIndex, 15);
+  ASSERT_TRUE(without);
+  EXPECT_FALSE(without->Lookup(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208561Z/mobile.html")));
+}
+
+TEST(BootBundleIndexTest, OnlyHashedAssetsAndTheEntryAreImmutable) {
+  std::optional<BootBundleIndex> index = BootBundleIndex::Parse(kIndex, 15);
+  ASSERT_TRUE(index);
+  EXPECT_TRUE(index->LookupImmutable(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208561Z/")));
+  EXPECT_TRUE(index->LookupImmutable(
+      GURL("https://beta.velloc.app/v1/assets/main-abc123.js")));
+  EXPECT_TRUE(index->Lookup(GURL("https://beta.velloc.app/v1/")));
+  EXPECT_FALSE(index->LookupImmutable(GURL("https://beta.velloc.app/v1/")));
+  EXPECT_FALSE(
+      index->LookupImmutable(GURL("https://beta.velloc.app/v1/index.html")));
+}
+
+TEST(BootBundleIndexTest, RejectsABuildTimeWithNoCalendarForm) {
+  EXPECT_FALSE(BootBundleIndex::Parse(
+      R"({"format":1,"buildTimeMs":1e20,"base":"/v1/",
+          "origins":["https://app.velloc.app"],"files":[]})",
+      0));
 }
 
 TEST(BootBundleIndexTest, RejectsEntriesPastTheDataFile) {

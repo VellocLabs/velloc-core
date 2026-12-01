@@ -18,6 +18,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/sequence_checker.h"
+#include "base/strings/string_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
@@ -52,6 +53,8 @@ class FakeOwner {
 
   // Bytes of filler the reply carries ahead of its marker.
   void set_padding_bytes(size_t bytes) { padding_bytes_ = bytes; }
+  // Answers with this status, no headers and an empty body.
+  void set_bare_reply(int status) { bare_status_ = status; }
   int calls() const { return calls_; }
   const std::string& last_path() const { return last_path_; }
 
@@ -63,11 +66,16 @@ class FakeOwner {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     ++calls_;
     last_path_ = std::move(url_path);
+    if (bare_status_) {
+      std::move(done).Run(bare_status_, {}, std::string());
+      return;
+    }
     std::move(done).Run(200, {{"content-type", "text/plain"}},
                         std::string(padding_bytes_, '.') + "hello-from-owner");
   }
 
   int calls_ = 0;
+  int bare_status_ = 0;
   size_t padding_bytes_ = 0;
   std::string last_path_;
   SEQUENCE_CHECKER(sequence_checker_);
@@ -346,6 +354,24 @@ TEST_F(NexusRemoteAccessListenerTest, ProxyRequestIsServedOnTheOwnerSequence) {
   EXPECT_EQ(owner.last_path(), "/runtime/v1/assets/app.js?cachebust=1");
   EXPECT_NE(response.find("HTTP/1.1 200"), std::string::npos) << response;
   EXPECT_NE(response.find("hello-from-owner"), std::string::npos) << response;
+}
+
+// An upstream error with no Content-Type and no body reaches the remote
+// browser as text, never as a download.
+TEST_F(NexusRemoteAccessListenerTest, AnUntypedErrorIsSentAsText) {
+  FakeOwner owner;
+  owner.set_bare_reply(404);
+  NexusRemoteAccessListener listener(owner.Callback());
+  const auto [result, port] = StartAndWait(listener, LoopbackConfig());
+  ASSERT_EQ(result, StartResult::kOk);
+
+  const std::string response =
+      HttpGet(port, "/runtime/v1/b/20250925T043208561Z/", "\r\n\r\n");
+  EXPECT_NE(response.find("HTTP/1.1 404"), std::string::npos) << response;
+  const std::string lower = base::ToLowerASCII(response);
+  EXPECT_NE(lower.find("content-type:text/plain"), std::string::npos)
+      << response;
+  EXPECT_EQ(lower.find("octet-stream"), std::string::npos) << response;
 }
 
 // net::HttpServer silently drops a response above the connection's send

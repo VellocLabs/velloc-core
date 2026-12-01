@@ -45,28 +45,42 @@ namespace nexus {
 
 namespace {
 
-// Any of these asks for the network or for the cache alone; such a request
-// is never answered from the bundle. force-cache (skip validation) is not
-// among them: a bundled file is content-addressed, so the bundle is as good
-// as a cache entry.
+// A request for the cache alone, or one that must not use any cache, is
+// never answered from the bundle. force-cache (skip validation) is eligible:
+// a bundled file is content-addressed, so the bundle is as good as a cache
+// entry.
 constexpr int kNoBundleFlags =
-    net::LOAD_VALIDATE_CACHE | net::LOAD_BYPASS_CACHE |
     net::LOAD_ONLY_FROM_CACHE | net::LOAD_DISABLE_CACHE;
+
+// A (hard) reload. For a URL no deploy changes it is answered from the bundle
+// without asking the cache: the bytes are the same on every source, the site
+// may not serve them, and a reload must not return a stale cached error. For
+// any other URL it goes to the network.
+constexpr int kReloadFlags = net::LOAD_VALIDATE_CACHE | net::LOAD_BYPASS_CACHE;
+
+bool IsReload(const network::ResourceRequest& request) {
+  return (request.load_flags & kReloadFlags) != 0;
+}
+
+// The entry that answers `request`, or null when the bundle must not.
+const BootBundleEntry* EntryFor(const BootBundleIndex& index,
+                                const network::ResourceRequest& request) {
+  if (request.method != net::HttpRequestHeaders::kGetMethod ||
+      (request.load_flags & kNoBundleFlags) != 0) {
+    return nullptr;
+  }
+  return IsReload(request) ? index.LookupImmutable(request.url)
+                           : index.Lookup(request.url);
+}
 
 constexpr int kCacheOnlyFlags =
     net::LOAD_ONLY_FROM_CACHE | net::LOAD_SKIP_CACHE_VALIDATION;
-
-bool IsTextType(const std::string& mime_type) {
-  return base::StartsWith(mime_type, "text/") ||
-         mime_type == "application/json" ||
-         mime_type == "application/javascript";
-}
 
 network::mojom::URLResponseHeadPtr MakeBundleHead(
     const network::ResourceRequest& request,
     const BootBundleEntry& entry,
     base::Time build_time) {
-  const bool text = IsTextType(entry.mime_type);
+  const bool text = IsBootBundleTextType(entry.mime_type);
   std::string raw = base::StrCat(
       {"HTTP/1.1 200 OK\nContent-Type: ", entry.mime_type,
        text ? "; charset=utf-8" : "",
@@ -114,6 +128,11 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
         client_(std::move(client)),
         traffic_annotation_(traffic_annotation),
         target_(std::move(target)) {
+    if (IsReload(request_)) {
+      cache_attempt_ = false;
+      ServeFromBundle();
+      return;
+    }
     network::ResourceRequest cache_only = request_;
     cache_only.load_flags |= kCacheOnlyFlags;
     Start(cache_only);
@@ -206,8 +225,7 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
 
   void ServeFromBundle() {
     const BootBundleIndex* index = store_->index();
-    const BootBundleEntry* entry =
-        index ? index->Lookup(request_.url) : nullptr;
+    const BootBundleEntry* entry = index ? EntryFor(*index, request_) : nullptr;
     if (!entry) {
       Start(request_);
       return;
@@ -315,9 +333,7 @@ class BootBundleURLLoaderFactory
 bool ShouldTryBootBundle(const BootBundleStore& store,
                          const network::ResourceRequest& request) {
   const BootBundleIndex* index = store.index();
-  return index && request.method == net::HttpRequestHeaders::kGetMethod &&
-         (request.load_flags & kNoBundleFlags) == 0 &&
-         index->Lookup(request.url) != nullptr;
+  return index && EntryFor(*index, request) != nullptr;
 }
 
 void CreateBootBundleURLLoaderFactory(

@@ -8,6 +8,7 @@
 
 #include "base/json/json_reader.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/values.h"
 #include "url/url_constants.h"
 
@@ -41,7 +42,28 @@ std::string FallbackKey(const GURL& url) {
   return url.GetWithoutRef().spec();
 }
 
+constexpr char kAssetsDir[] = "assets/";
+
+// The deploy's entry key for a build time: the ISO time without `-`, `:`
+// and `.`; nullopt when the time has no calendar form.
+std::optional<std::string> BuildKey(base::Time build_time) {
+  base::Time::Exploded t;
+  build_time.UTCExplode(&t);
+  if (!t.HasValidValues()) {
+    return std::nullopt;
+  }
+  return base::StringPrintf("%04d%02d%02dT%02d%02d%02d%03dZ", t.year, t.month,
+                            t.day_of_month, t.hour, t.minute, t.second,
+                            t.millisecond);
+}
+
 }  // namespace
+
+bool IsBootBundleTextType(std::string_view mime_type) {
+  return base::StartsWith(mime_type, "text/") ||
+         mime_type == "application/json" ||
+         mime_type == "application/javascript";
+}
 
 BootBundleIndex::BootBundleIndex() = default;
 BootBundleIndex::BootBundleIndex(BootBundleIndex&&) = default;
@@ -69,6 +91,11 @@ std::optional<BootBundleIndex> BootBundleIndex::Parse(std::string_view json,
   index.base_ = *base_path;
   index.build_time_ =
       base::Time::UnixEpoch() + base::Milliseconds(*build_time_ms);
+  std::optional<std::string> key = BuildKey(index.build_time_);
+  if (!key) {
+    return std::nullopt;
+  }
+  index.entry_dir_ = "b/" + *key + "/";
   for (const base::Value& value : *origins) {
     if (!value.is_string()) {
       return std::nullopt;
@@ -108,6 +135,17 @@ std::optional<BootBundleIndex> BootBundleIndex::Parse(std::string_view json,
 }
 
 const BootBundleEntry* BootBundleIndex::Lookup(const GURL& url) const {
+  return Find(url, nullptr);
+}
+
+const BootBundleEntry* BootBundleIndex::LookupImmutable(const GURL& url) const {
+  bool immutable = false;
+  const BootBundleEntry* entry = Find(url, &immutable);
+  return immutable ? entry : nullptr;
+}
+
+const BootBundleEntry* BootBundleIndex::Find(const GURL& url,
+                                             bool* immutable) const {
   if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
       !ServesOrigin(url::Origin::Create(url))) {
     return nullptr;
@@ -117,11 +155,25 @@ const BootBundleEntry* BootBundleIndex::Lookup(const GURL& url) const {
     return nullptr;
   }
   std::string_view relative = path.substr(base_.size());
+  bool fixed_bytes = base::StartsWith(relative, kAssetsDir);
+  if (base::StartsWith(relative, entry_dir_)) {
+    relative.remove_prefix(entry_dir_.size());
+    if (!relative.empty() && relative != kDirectoryDocument) {
+      return nullptr;
+    }
+    fixed_bytes = true;
+  }
   if (relative.empty()) {
     relative = kDirectoryDocument;
   }
   auto it = files_.find(relative);
-  return it == files_.end() ? nullptr : &it->second;
+  if (it == files_.end()) {
+    return nullptr;
+  }
+  if (immutable) {
+    *immutable = fixed_bytes;
+  }
+  return &it->second;
 }
 
 const BootBundleEntry* BootBundleIndex::LookupFallback(const GURL& url) const {

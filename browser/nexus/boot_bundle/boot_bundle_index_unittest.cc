@@ -58,6 +58,46 @@ TEST(BootBundleIndexTest, RejectsUrlsOutsideTheBundle) {
       GURL("https://app.velloc.app/v1/../v1/assets/missing.js")));
 }
 
+TEST(BootBundleIndexTest, BuildEntryMapsToIndexHtml) {
+  std::optional<BootBundleIndex> index = BootBundleIndex::Parse(kIndex, 15);
+  ASSERT_TRUE(index);
+  for (const char* url : {"https://beta.velloc.app/v1/b/20250925T043208561Z/",
+                          "https://beta.velloc.app/v1/b/20250925T043208561Z/"
+                          "index.html"}) {
+    const BootBundleEntry* entry = index->Lookup(GURL(url));
+    ASSERT_TRUE(entry) << url;
+    EXPECT_EQ(entry->offset, 0u) << url;
+  }
+  EXPECT_FALSE(index->Lookup(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208562Z/")));
+  EXPECT_FALSE(index->Lookup(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208561Z/mobile.html")));
+  EXPECT_FALSE(index->Lookup(GURL(
+      "https://beta.velloc.app/v1/b/20250925T043208561Z/assets/main-abc123.js")));
+  EXPECT_FALSE(
+      index->Lookup(GURL("https://beta.velloc.app/v1/b/20250925T043208561Z")));
+}
+
+TEST(BootBundleIndexTest, OnlyHashedAssetsAndTheEntryAreImmutable) {
+  std::optional<BootBundleIndex> index = BootBundleIndex::Parse(kIndex, 15);
+  ASSERT_TRUE(index);
+  EXPECT_TRUE(index->LookupImmutable(
+      GURL("https://beta.velloc.app/v1/b/20250925T043208561Z/")));
+  EXPECT_TRUE(index->LookupImmutable(
+      GURL("https://beta.velloc.app/v1/assets/main-abc123.js")));
+  EXPECT_TRUE(index->Lookup(GURL("https://beta.velloc.app/v1/")));
+  EXPECT_FALSE(index->LookupImmutable(GURL("https://beta.velloc.app/v1/")));
+  EXPECT_FALSE(
+      index->LookupImmutable(GURL("https://beta.velloc.app/v1/index.html")));
+}
+
+TEST(BootBundleIndexTest, RejectsABuildTimeWithNoCalendarForm) {
+  EXPECT_FALSE(BootBundleIndex::Parse(
+      R"({"format":1,"buildTimeMs":1e20,"base":"/v1/",
+          "origins":["https://app.velloc.app"],"files":[]})",
+      0));
+}
+
 TEST(BootBundleIndexTest, RejectsEntriesPastTheDataFile) {
   EXPECT_FALSE(BootBundleIndex::Parse(kIndex, 14));
 }

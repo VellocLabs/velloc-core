@@ -480,6 +480,7 @@ source_set("remote_access_service") {
     ":guest_config",
     ":interface_version",
     ":remote_access",
+    "//custom_browser/browser/nexus/boot_bundle",
     ":runtime_network_grant",
     ":remote_access_clients",
     "//base",

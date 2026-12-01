@@ -29,6 +29,8 @@
 #include "custom_browser/browser/nexus/api/llm/llm_pref_names.h"
 #include "custom_browser/browser/nexus/nexus_guest_config.h"
 #include "custom_browser/browser/nexus/nexus_runtime_network_grant.h"
+#include "custom_browser/browser/nexus/boot_bundle/boot_bundle_index.h"
+#include "custom_browser/browser/nexus/boot_bundle/boot_bundle_store.h"
 #include "custom_browser/browser/nexus/remote_access/nexus_remote_access_clients.h"
 #include "custom_browser/browser/nexus/nexus_interface_version.h"
 #include "custom_browser/browser/nexus/remote_access/remote_access_router.h"
@@ -456,6 +458,57 @@ void NexusRemoteAccessService::StopListener(ListenerState state,
 // ---- reverse proxy (UI thread) ---------------------------------------------
 
 void NexusRemoteAccessService::HandleProxyRequest(
+    std::string url_path,
+    std::string if_none_match,
+    std::string if_modified_since,
+    NexusRemoteAccessListener::ProxyDoneCallback done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // The installer's build answers for the files no deploy changes (F-33), so
+  // a bundled build need not be deployed for a remote to load; anything else
+  // follows the deployed site.
+  const BootBundleStore* bundle = BootBundleStore::Get();
+  const BootBundleIndex* index = bundle ? bundle->index() : nullptr;
+  const BootBundleEntry* entry =
+      index ? index->LookupImmutable(
+                  GetResolvedNexusGuestURL(profile_).Resolve(url_path))
+            : nullptr;
+  // The listener's send buffer is sized for bodies within the proxy cap.
+  if (entry && entry->size <= kMaxProxyBodyBytes) {
+    std::string mime_type = entry->mime_type;
+    bundle->Read(*entry,
+                 base::BindOnce(&NexusRemoteAccessService::OnBundleRead,
+                                weak_factory_.GetWeakPtr(), std::move(url_path),
+                                std::move(mime_type), std::move(if_none_match),
+                                std::move(if_modified_since), std::move(done)));
+    return;
+  }
+  StartProxyFetch(std::move(url_path), std::move(if_none_match),
+                  std::move(if_modified_since), std::move(done));
+}
+
+void NexusRemoteAccessService::OnBundleRead(
+    std::string url_path,
+    std::string mime_type,
+    std::string if_none_match,
+    std::string if_modified_since,
+    NexusRemoteAccessListener::ProxyDoneCallback done,
+    std::optional<std::string> bytes) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!bytes) {
+    StartProxyFetch(std::move(url_path), std::move(if_none_match),
+                    std::move(if_modified_since), std::move(done));
+    return;
+  }
+  std::map<std::string, std::string> headers;
+  headers["content-type"] = IsBootBundleTextType(mime_type)
+                                ? mime_type + "; charset=utf-8"
+                                : mime_type;
+  headers["cache-control"] = "public, max-age=31536000, immutable";
+  std::move(done).Run(200, std::move(headers), std::move(*bytes));
+}
+
+void NexusRemoteAccessService::StartProxyFetch(
     std::string url_path,
     std::string if_none_match,
     std::string if_modified_since,

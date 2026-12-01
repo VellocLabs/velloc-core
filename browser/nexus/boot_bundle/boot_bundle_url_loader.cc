@@ -56,17 +56,11 @@ constexpr int kNoBundleFlags =
 constexpr int kCacheOnlyFlags =
     net::LOAD_ONLY_FROM_CACHE | net::LOAD_SKIP_CACHE_VALIDATION;
 
-bool IsTextType(const std::string& mime_type) {
-  return base::StartsWith(mime_type, "text/") ||
-         mime_type == "application/json" ||
-         mime_type == "application/javascript";
-}
-
 network::mojom::URLResponseHeadPtr MakeBundleHead(
     const network::ResourceRequest& request,
     const BootBundleEntry& entry,
     base::Time build_time) {
-  const bool text = IsTextType(entry.mime_type);
+  const bool text = IsBootBundleTextType(entry.mime_type);
   std::string raw = base::StrCat(
       {"HTTP/1.1 200 OK\nContent-Type: ", entry.mime_type,
        text ? "; charset=utf-8" : "",

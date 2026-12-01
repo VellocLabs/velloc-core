@@ -11,6 +11,7 @@
 #include "base/files/file_path.h"
 #include "base/memory/ref_counted.h"
 #include "base/values.h"
+#include "custom_browser/browser/nexus/api/shell/host_shell.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 
 // Atomic (temp-file + replace) writes for `fs.writeFile({atomic: true})`.
@@ -49,6 +50,9 @@ class NexusFsHost : public base::RefCountedThreadSafe<NexusFsHost> {
     bool success = false;
     std::optional<mojo_base::BigBuffer> data;
     std::string error;
+    // On failure, the bare code of the cause (`ENOENT`, `EACCES`, `EBUSY`,
+    // `ENOTDIR`, `EIO`, `EUNKNOWN`); empty when the producer set none.
+    std::string error_code;
 
     // BigBuffer is move-only.
     ReadResult();
@@ -344,6 +348,8 @@ class NexusFsHost : public base::RefCountedThreadSafe<NexusFsHost> {
   // current thread, so callers must allow base::MayBlock() like the
   // other methods in this class.
   SystemInfoResult SystemInfo() const;
+  // The same, for a caller that has already resolved the shells.
+  SystemInfoResult SystemInfoFor(const HostShellAvailability& shells) const;
 
   // Blocking (PathService may touch the disk); MayBlock like the rest.
   PathsResult Paths() const;
@@ -359,6 +365,10 @@ class NexusFsHost : public base::RefCountedThreadSafe<NexusFsHost> {
 // single producer of that taxonomy (the guest keys on the leading code).
 // Unmapped errors emit the raw enum value, never chromium-versioned tokens.
 std::string FsFailureMessage(base::File::Error error);
+
+// The bare code that leads FsFailureMessage(error): `ENOENT`, `EACCES`,
+// `EBUSY`, `ENOTDIR`, `EIO` or `EUNKNOWN`.
+std::string FsFailureCode(base::File::Error error);
 
 }  // namespace nexus
 

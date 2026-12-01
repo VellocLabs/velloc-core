@@ -5,19 +5,25 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/message_port_provider.h"
 #include "content/public/browser/render_frame_host.h"
+#include "custom_browser/browser/nexus/api/fs/nexus_fs_host.h"
+#include "custom_browser/browser/nexus/api/shell/host_shell.h"
 #include "custom_browser/browser/nexus/nexus_bridge_port_service.h"
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
 #include "custom_browser/browser/nexus/nexus_browser_tools_config.h"
 #include "custom_browser/browser/nexus/nexus_host_manifest.h"
+#include "custom_browser/common/product_version.h"
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
+#include "net/base/network_interfaces.h"
 #include "url/origin.h"
 
 namespace nexus {
@@ -52,12 +58,60 @@ NexusHostFeatures ProbeHostFeatures() {
   return features;
 }
 
+// Blocking (PATH and file stats): runs on the thread pool. Each value is what
+// the matching route answers, so a runtime that reads the manifest and one
+// that asks the route agree.
+NexusHostEnvironment ProbeHostEnvironment(const base::FilePath& cwd) {
+  NexusHostEnvironment environment;
+  const scoped_refptr<NexusFsHost> fs_host =
+      base::MakeRefCounted<NexusFsHost>(cwd);
+  environment.home = fs_host->UserHome();
+  environment.cwd = fs_host->Cwd();
+  const HostShellAvailability availability = ResolveHostShellAvailability();
+  NexusFsHost::SystemInfoResult system = fs_host->SystemInfoFor(availability);
+  environment.platform = std::move(system.platform);
+  environment.os_version = std::move(system.os_version);
+  environment.shell = std::move(system.shell);
+  environment.powershell = std::move(system.powershell);
+  const OfferedHostShells shells = OfferedShellsFor(availability);
+  environment.bash_available = shells.bash;
+  environment.powershell_available = shells.powershell;
+  environment.app_version =
+      std::string(custom_browser::kCustomBrowserProductVersion);
+  environment.host_name = net::GetHostName();
+  return environment;
+}
+
+struct BootstrapProbe {
+  NexusHostFeatures features;
+  NexusHostEnvironment environment;
+};
+
+BootstrapProbe ProbeForBootstrap(base::FilePath cwd) {
+  return {ProbeHostFeatures(), ProbeHostEnvironment(cwd)};
+}
+
 }  // namespace
 
 NexusBridgeBootstrapHost::NexusBridgeBootstrapHost(
     content::RenderFrameHost* render_frame_host,
     Profile* profile)
-    : document_(render_frame_host->GetWeakDocumentPtr()), profile_(profile) {}
+    : document_(render_frame_host->GetWeakDocumentPtr()), profile_(profile) {
+  // Started here, not in GuestReady, so the probe runs while the guest
+  // document loads and the bootstrap rarely has to wait for it.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(&ProbeForBootstrap, NexusRuntimeCwdForProfile(profile_)),
+      base::BindOnce(
+          [](base::WeakPtr<NexusBridgeBootstrapHost> host,
+             BootstrapProbe probe) {
+            if (host) {
+              host->OnHostProbed(std::move(probe.features),
+                                 std::move(probe.environment));
+            }
+          },
+          weak_factory_.GetWeakPtr()));
+}
 
 NexusBridgeBootstrapHost::~NexusBridgeBootstrapHost() = default;
 
@@ -81,13 +135,26 @@ void NexusBridgeBootstrapHost::GuestReady() {
   LOG(INFO) << "[NexusTrace][BootstrapHost] GuestReady from frame "
             << render_frame_host->GetLastCommittedURL();
 
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock()}, base::BindOnce(&ProbeHostFeatures),
-      base::BindOnce(&NexusBridgeBootstrapHost::PostBootstrap,
-                     weak_factory_.GetWeakPtr()));
+  // The manifest carries the probe's answer, so the bootstrap waits for it.
+  if (!host_probed_) {
+    guest_waiting_ = true;
+    return;
+  }
+  PostBootstrap();
 }
 
-void NexusBridgeBootstrapHost::PostBootstrap(NexusHostFeatures features) {
+void NexusBridgeBootstrapHost::OnHostProbed(NexusHostFeatures features,
+                                            NexusHostEnvironment environment) {
+  features_ = features;
+  environment_ = std::move(environment);
+  host_probed_ = true;
+  if (guest_waiting_) {
+    guest_waiting_ = false;
+    PostBootstrap();
+  }
+}
+
+void NexusBridgeBootstrapHost::PostBootstrap() {
   content::RenderFrameHost* render_frame_host = ActiveFrame();
   if (!render_frame_host) {
     LOG(WARNING) << "[NexusTrace][BootstrapHost] bootstrap skipped: document "
@@ -118,11 +185,11 @@ void NexusBridgeBootstrapHost::PostBootstrap(NexusHostFeatures features) {
   content::MessagePortProvider::PostMessageToFrame(
       render_frame_host->GetPage(), &host_origin, &host_origin,
       bridge_support::Utf8Payload(
-          BuildNexusBridgeBootstrapMessage(GetAgentConfig(profile_),
-                                           features)),
+          BuildNexusBridgeBootstrapMessage(GetAgentConfig(profile_), features_,
+                                           &environment_)),
       std::move(ports));
   LOG(INFO) << "[NexusTrace][BootstrapHost] Posted bootstrap message + 2 "
-            << "ports to host page (hostedTools fetched via catalog API)";
+            << "ports to host page";
 }
 
 void NexusBridgeBootstrapHost::AttachPanelBridge() {

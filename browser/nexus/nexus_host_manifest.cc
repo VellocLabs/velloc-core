@@ -155,7 +155,39 @@ base::ListValue BuildStringList(const std::array<const char*, N>& entries) {
   return list;
 }
 
+void SetIfKnown(base::DictValue& dict, const char* key,
+                const std::string& value) {
+  if (!value.empty()) {
+    dict.Set(key, value);
+  }
+}
+
+base::DictValue BuildHostEnvironmentDict(
+    const NexusHostEnvironment& environment) {
+  base::DictValue dict;
+  SetIfKnown(dict, "home", environment.home);
+  SetIfKnown(dict, "cwd", environment.cwd);
+  SetIfKnown(dict, "platform", environment.platform);
+  SetIfKnown(dict, "osVersion", environment.os_version);
+  SetIfKnown(dict, "shell", environment.shell);
+  SetIfKnown(dict, "powershell", environment.powershell);
+  SetIfKnown(dict, "appVersion", environment.app_version);
+  SetIfKnown(dict, "hostName", environment.host_name);
+  base::DictValue shells;
+  shells.Set("bash", environment.bash_available);
+  shells.Set("powershell", environment.powershell_available);
+  dict.Set("shells", std::move(shells));
+  return dict;
+}
+
 }  // namespace
+
+NexusHostEnvironment::NexusHostEnvironment() = default;
+NexusHostEnvironment::NexusHostEnvironment(const NexusHostEnvironment&) =
+    default;
+NexusHostEnvironment& NexusHostEnvironment::operator=(
+    const NexusHostEnvironment&) = default;
+NexusHostEnvironment::~NexusHostEnvironment() = default;
 
 void ApplyCommandLineHostFeatures(bool release_build,
                                   const base::CommandLine& command_line,
@@ -163,8 +195,10 @@ void ApplyCommandLineHostFeatures(bool release_build,
   features.e2e_test_surfaces = IsReleaseE2eOpenFor(release_build, command_line);
 }
 
-base::DictValue BuildNexusHostManifest(base::DictValue agent_config,
-                                       const NexusHostFeatures& features) {
+base::DictValue BuildNexusHostManifest(
+    base::DictValue agent_config,
+    const NexusHostFeatures& features,
+    const NexusHostEnvironment* environment) {
   base::DictValue manifest;
   manifest.Set("hostKind", kHostKind);
 
@@ -214,19 +248,27 @@ base::DictValue BuildNexusHostManifest(base::DictValue agent_config,
     manifest.Set("e2eTestSurfaces", true);
   }
 
+  // Optional: the fixed facts the runtime would otherwise ask for one route
+  // at a time. Each route still answers.
+  if (environment) {
+    manifest.Set("hostEnvironment", BuildHostEnvironmentDict(*environment));
+  }
+
   // No tool definitions here: the runtime defines the host tools itself and
-  // offers them by `capabilities` (and `exec.listShells` for the shells).
+  // offers them by `capabilities` and the shells it is told exist.
   return manifest;
 }
 
 std::string BuildNexusBridgeBootstrapMessage(
     base::DictValue agent_config,
-    const NexusHostFeatures& features) {
+    const NexusHostFeatures& features,
+    const NexusHostEnvironment* environment) {
   base::DictValue message;
   message.Set("type", "nexus-bridge-bootstrap");
   message.Set("nexus", true);
   message.Set("manifest",
-              BuildNexusHostManifest(std::move(agent_config), features));
+              BuildNexusHostManifest(std::move(agent_config), features,
+                                     environment));
   return bridge_support::SerializeJson(base::Value(std::move(message)));
 }
 

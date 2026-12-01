@@ -4,6 +4,8 @@
 
 #include "custom_browser/browser/nexus/nexus_host_manifest.h"
 
+#include <string>
+
 #include "base/command_line.h"
 #include "base/values.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -36,6 +38,77 @@ TEST(NexusHostManifestTest, OtherSwitchesDoNotSetE2eTestSurfaces) {
   command_line.AppendSwitchASCII("velloc-release-e2e-x", "1");
   const base::DictValue manifest = ManifestFor(command_line);
   EXPECT_EQ(manifest.Find("e2eTestSurfaces"), nullptr);
+}
+
+TEST(NexusHostManifestTest, NoHostEnvironmentUnlessGiven) {
+  const base::DictValue manifest =
+      BuildNexusHostManifest(base::DictValue(), NexusHostFeatures());
+  EXPECT_EQ(manifest.Find("hostEnvironment"), nullptr);
+}
+
+TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
+  NexusHostEnvironment environment;
+  environment.home = "C:\\Users\\u";
+  environment.cwd = "C:\\Users\\u\\AppData\\Local\\Velloc";
+  environment.platform = "win32";
+  environment.os_version = "Windows 11 Pro 10.0.26200";
+  environment.shell = "bash";
+  environment.powershell = "pwsh";
+  environment.bash_available = true;
+  environment.powershell_available = false;
+  environment.app_version = "1.2.3.4";
+  environment.host_name = "desk";
+
+  const base::DictValue manifest = BuildNexusHostManifest(
+      base::DictValue(), NexusHostFeatures(), &environment);
+  const base::DictValue* dict = manifest.FindDict("hostEnvironment");
+  ASSERT_TRUE(dict);
+  auto text = [&](const char* key) {
+    const std::string* value = dict->FindString(key);
+    return value ? *value : std::string("<absent>");
+  };
+  EXPECT_EQ(text("home"), environment.home);
+  EXPECT_EQ(text("cwd"), environment.cwd);
+  EXPECT_EQ(text("platform"), "win32");
+  EXPECT_EQ(text("osVersion"), "Windows 11 Pro 10.0.26200");
+  EXPECT_EQ(text("shell"), "bash");
+  EXPECT_EQ(text("powershell"), "pwsh");
+  EXPECT_EQ(text("appVersion"), "1.2.3.4");
+  EXPECT_EQ(text("hostName"), "desk");
+  const base::DictValue* shells = dict->FindDict("shells");
+  ASSERT_TRUE(shells);
+  EXPECT_EQ(shells->FindBool("bash"), true);
+  EXPECT_EQ(shells->FindBool("powershell"), false);
+}
+
+// An unknown fact is left out, so the runtime asks its route instead of
+// reading an empty answer.
+TEST(NexusHostManifestTest, HostEnvironmentOmitsUnknownFacts) {
+  NexusHostEnvironment environment;
+  environment.platform = "win32";
+
+  const base::DictValue manifest = BuildNexusHostManifest(
+      base::DictValue(), NexusHostFeatures(), &environment);
+  const base::DictValue* dict = manifest.FindDict("hostEnvironment");
+  ASSERT_TRUE(dict);
+  EXPECT_EQ(dict->Find("home"), nullptr);
+  EXPECT_EQ(dict->Find("cwd"), nullptr);
+  EXPECT_EQ(dict->Find("hostName"), nullptr);
+  EXPECT_NE(dict->FindString("platform"), nullptr);
+  ASSERT_TRUE(dict->FindDict("shells"));
+  EXPECT_EQ(dict->FindDict("shells")->FindBool("bash"), false);
+}
+
+// The existing keys are unchanged by the environment.
+TEST(NexusHostManifestTest, HostEnvironmentLeavesTheOtherKeysAlone) {
+  NexusHostEnvironment environment;
+  environment.home = "/home/u";
+  base::DictValue with = BuildNexusHostManifest(
+      base::DictValue(), NexusHostFeatures(), &environment);
+  const base::DictValue without =
+      BuildNexusHostManifest(base::DictValue(), NexusHostFeatures());
+  EXPECT_TRUE(with.Remove("hostEnvironment"));
+  EXPECT_EQ(with, without);
 }
 
 TEST(NexusHostManifestTest, DebugBuildSetsE2eTestSurfacesWithoutTheSwitch) {

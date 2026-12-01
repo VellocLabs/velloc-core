@@ -210,6 +210,11 @@ std::string FsFailureMessage(base::File::Error error) {
   }
 }
 
+std::string FsFailureCode(base::File::Error error) {
+  const std::string message = FsFailureMessage(error);
+  return message.substr(0, message.find(':'));
+}
+
 // ---- Out-of-line ctor/dtor for move-only Result structs --------------------
 //
 // chromium-style flags any class with non-trivial members (BigBuffer's
@@ -254,7 +259,7 @@ NexusFsHost::ReadBatchResult::~ReadBatchResult() = default;
 
 NexusFsHost::NexusFsHost(const base::FilePath& cwd) : cwd_(cwd) {
   // One-shot startup: ensure the cwd exists. Posted to thread_pool
-  // because the ctor runs on UI and CreateDirectory is blocking. This
+  // because the ctor may run on UI and CreateDirectory is blocking. This
   // is the ONLY PostTask in NexusFsHost; per-call work is synchronous.
   base::ThreadPool::PostTask(
       FROM_HERE, {base::MayBlock()},
@@ -299,6 +304,13 @@ std::string NexusFsHost::UserHome() const {
 }
 
 NexusFsHost::SystemInfoResult NexusFsHost::SystemInfo() const {
+  // Resolving the shells stats files; this runs on the MayBlock pool
+  // (HandleSystemInfoOnUI).
+  return SystemInfoFor(ResolveHostShellAvailability());
+}
+
+NexusFsHost::SystemInfoResult NexusFsHost::SystemInfoFor(
+    const HostShellAvailability& shells) const {
   SystemInfoResult result;
 
 #if BUILDFLAG(IS_WIN)
@@ -328,10 +340,8 @@ NexusFsHost::SystemInfoResult NexusFsHost::SystemInfo() const {
   }
 
   // The shell the model's shell tool runs — `bash` whenever the Bash tool
-  // is offered on Windows, not `%COMSPEC%` (host_shell.h). Stats files; this
-  // runs on the MayBlock pool (HandleSystemInfoOnUI).
+  // is offered on Windows, not `%COMSPEC%` (host_shell.h).
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  const HostShellAvailability shells = ResolveHostShellAvailability();
   result.shell = ChooseReportedShellName(shells, env->GetVar("SHELL"),
                                          env->GetVar("COMSPEC"));
   result.powershell = ChoosePowerShellName(shells);
@@ -627,8 +637,10 @@ NexusFsHost::ReadResult NexusFsHost::ReadFile(const std::string& path) const {
     if (read_error == base::File::FILE_ERROR_NOT_FOUND ||
         !base::PathExists(resolved)) {
       result.error = kEnoentMessage;
+      result.error_code = FsFailureCode(base::File::FILE_ERROR_NOT_FOUND);
     } else {
       result.error = "Failed to read file (" + FsFailureMessage(read_error) + ")";
+      result.error_code = FsFailureCode(read_error);
     }
     return result;
   }

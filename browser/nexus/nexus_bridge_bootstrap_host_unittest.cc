@@ -19,10 +19,11 @@
 namespace nexus {
 namespace {
 
-// GuestReady probes the console host on the thread pool and posts the
-// bootstrap on the reply; the reply must find the same document still there.
-// Thread-pool tasks are queued, so the probe runs only at RunUntilIdle() —
-// never inside a navigation's run loop.
+// The host probes the machine on the thread pool from its constructor and
+// posts the bootstrap once both the probe has answered and the guest has
+// asked; the post must find the same document still there. Thread-pool tasks
+// are queued, so the probe runs only at RunUntilIdle() — never inside a
+// navigation's run loop.
 class NexusBridgeBootstrapHostTest : public ChromeRenderViewHostTestHarness {
  protected:
   NexusBridgeBootstrapHostTest()
@@ -55,6 +56,39 @@ TEST_F(NexusBridgeBootstrapHostTest, PostsTheBootstrapToALiveDocument) {
   host->GuestReady();
   task_environment()->RunUntilIdle();
   EXPECT_TRUE(host->bootstrap_posted_for_testing());
+}
+
+// The guest asked first: nothing is posted until the probe answers.
+TEST_F(NexusBridgeBootstrapHostTest, WaitsForTheProbeBeforePosting) {
+  std::unique_ptr<NexusBridgeBootstrapHost> host = MakeHost();
+  host->GuestReady();
+  EXPECT_FALSE(host->bootstrap_posted_for_testing());
+  EXPECT_EQ(host->host_environment_for_testing(), nullptr);
+  task_environment()->RunUntilIdle();
+  EXPECT_TRUE(host->bootstrap_posted_for_testing());
+}
+
+// The probe answered first: the guest's request posts at once.
+TEST_F(NexusBridgeBootstrapHostTest, PostsAtOnceWhenTheProbeAnsweredFirst) {
+  std::unique_ptr<NexusBridgeBootstrapHost> host = MakeHost();
+  task_environment()->RunUntilIdle();
+  EXPECT_FALSE(host->bootstrap_posted_for_testing());
+  host->GuestReady();
+  EXPECT_TRUE(host->bootstrap_posted_for_testing());
+}
+
+TEST_F(NexusBridgeBootstrapHostTest, ProbeGathersTheHostEnvironment) {
+  std::unique_ptr<NexusBridgeBootstrapHost> host = MakeHost();
+  task_environment()->RunUntilIdle();
+  const NexusHostEnvironment* environment =
+      host->host_environment_for_testing();
+  ASSERT_TRUE(environment);
+  EXPECT_FALSE(environment->platform.empty());
+  EXPECT_FALSE(environment->os_version.empty());
+  EXPECT_FALSE(environment->app_version.empty());
+  // The profile directory is absolute, so the runtime cwd is known.
+  EXPECT_EQ(environment->cwd,
+            profile()->GetPath().DirName().DirName().AsUTF8Unsafe());
 }
 
 // A same-site navigation: the next document may reuse the RenderFrameHost.

@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -52,6 +53,10 @@ enum class PortServiceMode {
   kGuest,
   kPanel,
 };
+
+// The runtime's working directory for `profile`: the product root, two levels
+// above the profile directory. Empty when the profile path is not absolute.
+base::FilePath NexusRuntimeCwdForProfile(Profile* profile);
 
 // Creates a MessagePort pair, keeps one end, and dispatches the guest's bridge
 // JSON to capability handlers. Owned by the `NexusBridgeBootstrapHost` of the

@@ -107,8 +107,15 @@ void RespondReadResult(BridgeResponseCallback done,
                        const char* error_label,
                        NexusFsHost::ReadResult result) {
   if (!result.success) {
+    // `error.data.fsCode` names the cause, so the guest does not parse the
+    // message. Absent when the producer set no code.
+    Dict detail;
+    if (!result.error_code.empty()) {
+      detail.Set("fsCode", result.error_code);
+    }
     std::move(done).Error(
-        "FS_ERROR", !result.error.empty() ? result.error : error_label);
+        "FS_ERROR", !result.error.empty() ? result.error : error_label,
+        std::move(detail));
     return;
   }
   std::move(done).Binary(

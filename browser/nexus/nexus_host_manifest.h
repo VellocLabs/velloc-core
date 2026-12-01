@@ -23,6 +23,33 @@ struct NexusHostFeatures {
   bool e2e_test_surfaces = false;
 };
 
+// Facts about the machine and the client that are fixed for the life of the
+// process. They ride in the manifest as `hostEnvironment`, so the runtime has
+// them before its first request. An empty string means the host has no
+// answer and the field is left out.
+struct NexusHostEnvironment {
+  NexusHostEnvironment();
+  NexusHostEnvironment(const NexusHostEnvironment&);
+  NexusHostEnvironment& operator=(const NexusHostEnvironment&);
+  ~NexusHostEnvironment();
+
+  // The user's home directory: the `fs.userHome` answer.
+  std::string home;
+  // The runtime's working directory, absolute: the `fs.cwd` answer.
+  std::string cwd;
+  // The `fs.systemInfo` answer.
+  std::string platform;
+  std::string os_version;
+  std::string shell;
+  std::string powershell;
+  // The `exec.listShells` answer.
+  bool bash_available = false;
+  bool powershell_available = false;
+  // The client's product version and the machine's name.
+  std::string app_version;
+  std::string host_name;
+};
+
 // Sets the features the launch decides: `e2e_test_surfaces` on a release
 // build only with `kReleaseE2eSwitch`, on a debug build always.
 void ApplyCommandLineHostFeatures(bool release_build,
@@ -32,15 +59,21 @@ void ApplyCommandLineHostFeatures(bool release_build,
 // Builds the bootstrap manifest `{hostKind, capabilities, agentConfig}` shipped
 // to the guest. `agentConfig` is a boot snapshot; later changes arrive via the
 // `session.applyAgentConfig` event. It carries no tool definitions.
-base::DictValue BuildNexusHostManifest(base::DictValue agent_config,
-                                       const NexusHostFeatures& features);
+// `environment`, when given, adds the optional `hostEnvironment`; a guest
+// that does not know the key ignores it.
+base::DictValue BuildNexusHostManifest(
+    base::DictValue agent_config,
+    const NexusHostFeatures& features,
+    const NexusHostEnvironment* environment = nullptr);
 
 // Convenience wrapper that serializes the bootstrap message envelope
 // containing the manifest. Posted to the guest frame via
 // `MessagePortProvider::PostMessageToFrame` together with two
 // transferred ports (page + worker bridges).
-std::string BuildNexusBridgeBootstrapMessage(base::DictValue agent_config,
-                                             const NexusHostFeatures& features);
+std::string BuildNexusBridgeBootstrapMessage(
+    base::DictValue agent_config,
+    const NexusHostFeatures& features,
+    const NexusHostEnvironment* environment = nullptr);
 
 }  // namespace nexus
 

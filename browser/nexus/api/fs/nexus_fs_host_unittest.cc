@@ -187,6 +187,36 @@ TEST(NexusFsHostTest, ReadFileMissingReportsEnoent) {
   EXPECT_FALSE(result.data.has_value());
   // Must contain a marker the guest's regex recognizes.
   EXPECT_NE(std::string::npos, result.error.find("ENOENT")) << result.error;
+  EXPECT_EQ("ENOENT", result.error_code);
+}
+
+// A path that exists but cannot be read as a file is not "missing": the code
+// must say so, or a reader would fall back to defaults.
+TEST(NexusFsHostTest, ReadFileOfUnreadablePathReportsACodeOtherThanEnoent) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  ASSERT_TRUE(
+      base::CreateDirectory(temp_dir.GetPath().AppendASCII("settings.json")));
+
+  auto host = base::MakeRefCounted<NexusFsHost>(temp_dir.GetPath());
+  base::RunLoop().RunUntilIdle();
+
+  NexusFsHost::ReadResult result = host->ReadFile("settings.json");
+  EXPECT_FALSE(result.success);
+  EXPECT_FALSE(result.error_code.empty());
+  EXPECT_NE("ENOENT", result.error_code) << result.error;
+  // The message still leads with the wording older guests match.
+  EXPECT_EQ(0u, result.error.find("Failed to read file (")) << result.error;
+}
+
+TEST(NexusFsHostTest, FsFailureCodeIsTheLeadingCodeOfTheMessage) {
+  EXPECT_EQ("ENOENT", FsFailureCode(base::File::FILE_ERROR_NOT_FOUND));
+  EXPECT_EQ("EACCES", FsFailureCode(base::File::FILE_ERROR_ACCESS_DENIED));
+  EXPECT_EQ("EBUSY", FsFailureCode(base::File::FILE_ERROR_IN_USE));
+  EXPECT_EQ("ENOTDIR", FsFailureCode(base::File::FILE_ERROR_NOT_A_DIRECTORY));
+  EXPECT_EQ("EIO", FsFailureCode(base::File::FILE_ERROR_IO));
+  EXPECT_EQ("EUNKNOWN", FsFailureCode(base::File::FILE_ERROR_NO_SPACE));
 }
 
 // Regression (fs error taxonomy): a missing path's Stat must

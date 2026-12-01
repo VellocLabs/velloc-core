@@ -25,6 +25,16 @@ struct HostShellAvailability {
   bool powershell() const { return pwsh_core || windows_powershell; }
 };
 
+// The shells the runtime may offer as tools: the `exec.listShells` answer.
+struct OfferedHostShells {
+  bool bash = false;
+  bool powershell = false;
+};
+
+// Windows: what `shells` found. Elsewhere a POSIX shell is always there and
+// PowerShell is never offered. Pure.
+OfferedHostShells OfferedShellsFor(const HostShellAvailability& shells);
+
 // Resolves HostShellAvailability from PATH and, on Windows, the usual Git for
 // Windows locations. Stats files: MUST run on a MayBlock sequence.
 HostShellAvailability ResolveHostShellAvailability();

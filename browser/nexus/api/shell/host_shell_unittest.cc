@@ -37,6 +37,27 @@ TEST(HostShellTest, WindowsReportsBashWheneverTheBashToolRuns) {
                                             kComspec));
 }
 
+#if BUILDFLAG(IS_WIN)
+TEST(HostShellTest, OfferedShellsFollowWhatWasFound) {
+  OfferedHostShells offered = OfferedShellsFor(Shells(true, false, false));
+  EXPECT_TRUE(offered.bash);
+  EXPECT_FALSE(offered.powershell);
+  // Either PowerShell counts.
+  EXPECT_TRUE(OfferedShellsFor(Shells(false, true, false)).powershell);
+  EXPECT_TRUE(OfferedShellsFor(Shells(false, false, true)).powershell);
+  offered = OfferedShellsFor(Shells(false, false, false));
+  EXPECT_FALSE(offered.bash);
+  EXPECT_FALSE(offered.powershell);
+}
+#else
+TEST(HostShellTest, OfferedShellsOffWindowsAreAlwaysBashOnly) {
+  const OfferedHostShells offered =
+      OfferedShellsFor(Shells(false, true, true));
+  EXPECT_TRUE(offered.bash);
+  EXPECT_FALSE(offered.powershell);
+}
+#endif
+
 TEST(HostShellTest, WindowsWithoutBashReportsThePowerShellTheToolLaunches) {
   EXPECT_EQ("pwsh", ChooseReportedShellName(Shells(false, true, true),
                                             std::nullopt, kComspec));

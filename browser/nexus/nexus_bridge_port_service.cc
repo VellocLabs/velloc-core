@@ -143,6 +143,21 @@ Dict BuildSuccessResponse(const std::string& id,
 
 }  // namespace
 
+base::FilePath NexusRuntimeCwdForProfile(Profile* profile) {
+  if (profile && profile->GetPath().IsAbsolute()) {
+    // Anchor the runtime cwd at the product root (the parent of the
+    // chromium user-data-dir), not at the profile dir. `profile->GetPath()`
+    // is `<user-data-dir>/<profile>`; `.DirName()` drops the profile name,
+    // and a second `.DirName()` drops the user-data-dir name, landing on
+    // the install root (e.g. `C:\Users\<u>\AppData\Local\Velloc\`). The
+    // guest then resolves the `.nexus` storage path (skills, sessions,
+    // memory, mcp config) under that root — shared across all chromium
+    // profiles — instead of burying it under `User Data\Default`.
+    return profile->GetPath().DirName().DirName();
+  }
+  return base::FilePath();
+}
+
 NexusBridgePortService::NexusBridgePortService(Profile* profile)
     : NexusBridgePortService(profile, PortServiceMode::kGuest) {}
 
@@ -158,18 +173,7 @@ NexusBridgePortService::NexusBridgePortService(Profile* profile,
   // The runtime worker cannot prompt for local-network access (F-24).
   EnsureRuntimeLocalNetworkGrant(profile);
 
-  base::FilePath cwd;
-  if (profile && profile->GetPath().IsAbsolute()) {
-    // Anchor the runtime cwd at the product root (the parent of the
-    // chromium user-data-dir), not at the profile dir. `profile->GetPath()`
-    // is `<user-data-dir>/<profile>`; `.DirName()` drops the profile name,
-    // and a second `.DirName()` drops the user-data-dir name, landing on
-    // the install root (e.g. `C:\Users\<u>\AppData\Local\Velloc\`). The
-    // guest then resolves the `.nexus` storage path (skills, sessions,
-    // memory, mcp config) under that root — shared across all chromium
-    // profiles — instead of burying it under `User Data\Default`.
-    cwd = profile->GetPath().DirName().DirName();
-  }
+  const base::FilePath cwd = NexusRuntimeCwdForProfile(profile);
 
   // A5: the panel port carries a strictly smaller capability surface than
   // the guest port. kPanel mode skips constructing the guest-only adapters

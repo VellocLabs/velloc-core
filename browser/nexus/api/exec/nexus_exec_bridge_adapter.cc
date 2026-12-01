@@ -34,16 +34,10 @@ void NexusExecBridgeAdapter::HandleListShellsOnUI(
 void NexusExecBridgeAdapter::ReplyListShells(
     ::nexus::BridgeResponseCallback done,
     HostShellAvailability availability) {
+  const OfferedHostShells offered = OfferedShellsFor(availability);
   base::DictValue result;
-#if BUILDFLAG(IS_WIN)
-  result.Set("bash", availability.bash);
-  result.Set("powershell", availability.powershell());
-#else
-  // Off Windows a POSIX shell is always there and PowerShell is never
-  // offered.
-  result.Set("bash", true);
-  result.Set("powershell", false);
-#endif
+  result.Set("bash", offered.bash);
+  result.Set("powershell", offered.powershell);
   std::move(done).Success(std::move(result));
 }
 

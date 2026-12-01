@@ -40,6 +40,7 @@ class RecordingDelegate : public NexusBridgeResponseDelegate {
   int error_count = 0;
   base::Value last_success;
   std::string last_error_code;
+  base::DictValue last_error_data;
   // Host-pushed events, as (action, payload).
   std::vector<std::pair<std::string, base::Value>> events;
 
@@ -62,6 +63,16 @@ class RecordingDelegate : public NexusBridgeResponseDelegate {
                          const std::string& /*message*/) override {
     ++error_count;
     last_error_code = code;
+    last_error_data = base::DictValue();
+  }
+  void SendErrorResponse(const std::string& /*id*/,
+                         const base::DictValue& /*route*/,
+                         const std::string& code,
+                         const std::string& /*message*/,
+                         const base::DictValue& params) override {
+    ++error_count;
+    last_error_code = code;
+    last_error_data = params.Clone();
   }
   void SendEvent(const base::DictValue& route, base::Value payload) override {
     const std::string* action = route.FindString("action");
@@ -152,6 +163,31 @@ TEST(NexusFsBridgeAdapterTest, ReadFileResolvesBinaryAfterPoolHop) {
   EXPECT_EQ(delegate.binary_count, 1);
   EXPECT_EQ(delegate.success_count, 0);
   EXPECT_EQ(delegate.error_count, 0);
+}
+
+// A failed `readFile` keeps the `FS_ERROR` envelope code and names the cause
+// in `error.data.fsCode`.
+TEST(NexusFsBridgeAdapterTest, ReadFileOfMissingFileCarriesFsCode) {
+  content::BrowserTaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  RecordingDelegate delegate;
+  auto adapter =
+      std::make_unique<NexusFsBridgeAdapter>(&delegate, temp_dir.GetPath());
+  task_environment.RunUntilIdle();
+
+  base::DictValue payload;
+  payload.Set("path", "absent.json");
+  EXPECT_TRUE(adapter->Dispatch("readFile", "req-1", FsRoute("readFile"),
+                                payload, {}));
+  task_environment.RunUntilIdle();
+
+  EXPECT_EQ(delegate.error_count, 1);
+  EXPECT_EQ(delegate.last_error_code, "FS_ERROR");
+  const std::string* fs_code = delegate.last_error_data.FindString("fsCode");
+  ASSERT_TRUE(fs_code);
+  EXPECT_EQ(*fs_code, "ENOENT");
 }
 
 // Same teardown race as DestroyingAdapterMidOpDropsReplyWithoutUseAfterFree,

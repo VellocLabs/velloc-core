@@ -118,6 +118,18 @@ HostShellAvailability ResolveHostShellAvailability() {
   return shells;
 }
 
+OfferedHostShells OfferedShellsFor(const HostShellAvailability& shells) {
+  OfferedHostShells offered;
+#if BUILDFLAG(IS_WIN)
+  offered.bash = shells.bash;
+  offered.powershell = shells.powershell();
+#else
+  offered.bash = true;
+  offered.powershell = false;
+#endif
+  return offered;
+}
+
 std::string ChooseReportedShellName(const HostShellAvailability& shells,
                                     std::optional<std::string> shell_env,
                                     std::optional<std::string> comspec_env) {

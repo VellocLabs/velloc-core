@@ -38,23 +38,38 @@ class NexusBridgeBootstrapHost : public mojom::NexusBridgeBootstrap {
 
   // True once the guest bootstrap has been posted to the frame.
   bool bootstrap_posted_for_testing() const { return !!page_bridge_; }
+  // The gathered host environment, or null while the probe is running.
+  const NexusHostEnvironment* host_environment_for_testing() const {
+    return host_probed_ ? &environment_ : nullptr;
+  }
 
  private:
   // The frame of `document_` while that document is live and active, else
   // null.
   content::RenderFrameHost* ActiveFrame() const;
 
-  // Second half of GuestReady, once the host features are known: creates
+  // Reply of the host probe started at construction. Posts the bootstrap if
+  // the guest asked for it meanwhile.
+  void OnHostProbed(NexusHostFeatures features,
+                    NexusHostEnvironment environment);
+
+  // Second half of GuestReady, once the host probe has answered: creates
   // the port pairs and posts the bootstrap message to the frame. Skipped if
   // the document that asked is gone or inactive (frame closed, navigated or
   // cached) in between.
-  void PostBootstrap(NexusHostFeatures features);
+  void PostBootstrap();
 
   // The document this host was bound for. Every entry point resolves it
   // afresh: the receiver that owns this host outlives the frame, so a raw
   // RenderFrameHost pointer could dangle.
   content::WeakDocumentPtr document_;
   raw_ptr<Profile> profile_;
+  // The host probe's answer; valid once `host_probed_`.
+  NexusHostFeatures features_;
+  NexusHostEnvironment environment_;
+  bool host_probed_ = false;
+  // The guest asked for the bootstrap before the probe answered.
+  bool guest_waiting_ = false;
   std::unique_ptr<NexusBridgePortService> page_bridge_;
   std::unique_ptr<NexusBridgePortService> worker_bridge_;
   // A5: separate port service for the WebUI panel itself

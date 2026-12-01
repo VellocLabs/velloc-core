@@ -1653,7 +1653,17 @@ source_set("unit_tests") {
 
   if (is_win) {
     # kCloudSyncedFolderChecker (feature_list_pins_unittest.cc).
-    deps += [ "//chrome/browser/win:cloud_synced_folder_checker" ]
+    deps += [
+      "//chrome/browser/win:cloud_synced_folder_checker",
+
+      # PerformanceClassifier and AppendFeatureListOverrides
+      # (feature_list_pins_unittest.cc).
+      "//components/optimization_guide/core:features",
+      "//components/optimization_guide/core:ondevice",
+      "//components/prefs:test_support",
+      "//services/on_device_model/public/cpp",
+      "//custom_browser/browser",
+    ]
   }
 }
 

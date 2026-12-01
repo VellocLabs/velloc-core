@@ -6,6 +6,7 @@
 
 #include <string>
 
+#include "base/command_line.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace custom_browser {
@@ -52,6 +53,21 @@ TEST(PinnedOffFeaturesTest, KeepsWhatTheCallerDisabled) {
   EXPECT_TRUE(FeatureListNamesFeature(pinned, "Foo"));
   EXPECT_TRUE(FeatureListNamesFeature(pinned, "Bar"));
   EXPECT_TRUE(FeatureListNamesFeature(pinned, "CloudSyncedFolderChecker"));
+}
+
+TEST(OnDevicePerformanceClassTest, PresetsTheGpuBlockedClass) {
+  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+  PresetOnDevicePerformanceClass(&command_line);
+  EXPECT_EQ(command_line.GetSwitchValueASCII(kOnDevicePerformanceClassSwitch),
+            kOnDevicePerformanceClassGpuBlocked);
+}
+
+TEST(OnDevicePerformanceClassTest, KeepsAValueAlreadyGiven) {
+  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+  command_line.AppendSwitchASCII(kOnDevicePerformanceClassSwitch, "5");
+  PresetOnDevicePerformanceClass(&command_line);
+  EXPECT_EQ(command_line.GetSwitchValueASCII(kOnDevicePerformanceClassSwitch),
+            "5");
 }
 
 TEST(PinnedOffFeaturesTest, AFeatureAlreadyNamedIsNotAddedAgain) {

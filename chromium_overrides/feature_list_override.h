@@ -100,6 +100,9 @@ inline void AppendFeatureListOverrides(
       command_line->AppendSwitchASCII(::switches::kDisableFeatures, pinned);
     }
   }
+
+  // Skip the on-device model service's device benchmark.
+  PresetOnDevicePerformanceClass(base::CommandLine::ForCurrentProcess());
 }
 // HasTabSearchToolbarButton
 }  // namespace custom_browser

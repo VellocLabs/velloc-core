@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/command_line.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 
@@ -60,6 +61,22 @@ inline std::string WithPinnedOffFeatures(std::string disable_features) {
                            : std::string(feature) + "," + disable_features;
   }
   return disable_features;
+}
+
+// The on-device model performance class, preset so the browser never
+// launches the on-device model service to benchmark the device. 8 is the
+// "GPU blocked" class: no on-device model is downloaded or run.
+inline constexpr char kOnDevicePerformanceClassSwitch[] =
+    "optimization-guide-performance-class";
+inline constexpr char kOnDevicePerformanceClassGpuBlocked[] = "8";
+
+// Appends the preset performance class to `command_line` unless a value is
+// already given there.
+inline void PresetOnDevicePerformanceClass(base::CommandLine* command_line) {
+  if (!command_line->HasSwitch(kOnDevicePerformanceClassSwitch)) {
+    command_line->AppendSwitchASCII(kOnDevicePerformanceClassSwitch,
+                                    kOnDevicePerformanceClassGpuBlocked);
+  }
 }
 
 }  // namespace custom_browser

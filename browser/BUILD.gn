@@ -24,7 +24,10 @@ source_set("browser") {
     "//custom_browser/resources:custom_browser_strings_pak",
   ]
 
-  visibility = [ "//chrome/browser/*" ]
+  visibility = [
+    "//chrome/browser/*",
+    "//custom_browser/browser/nexus:unit_tests",
+  ]
 }
 
 # Exact feature-name matching over an --enable-features /

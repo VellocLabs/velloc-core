@@ -18,3 +18,49 @@ export function panelId(): string {
   }
   return cached;
 }
+
+/**
+ * When the boot welcome may close: a build time it shows stays readable, and
+ * the dismiss fallback waits while the runtime is silent (P-6). Pure, so the
+ * rules are testable without a browser.
+ */
+
+export const BUILD_TIME_MIN_VISIBLE_MS = 2_000;
+export const RUNTIME_SILENT_FALLBACK_CAP_MS = 90_000;
+
+/**
+ * Milliseconds a dismissal must still wait. `buildTimeShownAt` is when the
+ * build time first reached the welcome, null when it has not (nothing to
+ * hold for).
+ */
+export function welcomeDismissDelayMs(
+    buildTimeShownAt: number|null, now: number): number {
+  if (buildTimeShownAt === null) {
+    return 0;
+  }
+  return Math.max(0, buildTimeShownAt + BUILD_TIME_MIN_VISIBLE_MS - now);
+}
+
+/**
+ * Whether an expired dismiss fallback may close the welcome. `bootStartedAt`
+ * is when the panel armed its first fallback.
+ */
+export function welcomeFallbackMayFire(
+    heardFromRuntime: boolean, bootStartedAt: number, now: number): boolean {
+  return heardFromRuntime || now - bootStartedAt >= RUNTIME_SILENT_FALLBACK_CAP_MS;
+}
+
+/**
+ * Milliseconds until the next dismiss-fallback check: `fallbackMs`, cut short
+ * while the runtime is silent so the check lands on the cap, not past it.
+ */
+export function welcomeFallbackDelayMs(
+    fallbackMs: number, heardFromRuntime: boolean, bootStartedAt: number,
+    now: number): number {
+  if (heardFromRuntime) {
+    return fallbackMs;
+  }
+  return Math.min(
+      fallbackMs,
+      Math.max(0, bootStartedAt + RUNTIME_SILENT_FALLBACK_CAP_MS - now));
+}

@@ -22,10 +22,17 @@ import './nexus_guest_recovery.js';
 import {isNexusFirstRun} from './nexus_shared.js';
 import {LOADING_STAGE_ORDER, type LoadingStage} from './nexus_welcome.js';
 import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
+import {
+  welcomeDismissDelayMs,
+  welcomeFallbackDelayMs,
+  welcomeFallbackMayFire,
+} from './nexus_panel_id.js';
 
 // Fallback for a guest that never dismisses the boot welcome. It bounds the
 // time since the last progress signal (each one re-arms it), not total boot
-// time, and is sized to clear the guest's initial boot with margin.
+// time, and is sized to clear the guest's initial boot with margin. While the
+// runtime is silent it re-arms instead of firing, up to
+// RUNTIME_SILENT_FALLBACK_CAP_MS after the first arm.
 const DISMISS_BOOT_WELCOME_FALLBACK_MS = 25_000;
 
 // How long a first run sits on the boot welcome before its subtitle switches
@@ -158,6 +165,17 @@ export class NexusViewElement extends CrLitElement {
   private buildInfoUnsubscribe_: (() => void)|null = null;
   private bootProgressUnsubscribe_: (() => void)|null = null;
   private dismissBootWelcomeFallbackTimer_: number|null = null;
+  // When the build time first reached the open welcome; a dismissal holds
+  // until it has been on screen for BUILD_TIME_MIN_VISIBLE_MS.
+  private buildTimeShownAt_: number|null = null;
+  private dismissHoldTimer_: number|null = null;
+  // Any payload on this panel's `shell/<panelId>` topic: layout, boot
+  // progress, build info or dismissal. Until one arrives the dismiss fallback
+  // only re-arms, up to RUNTIME_SILENT_FALLBACK_CAP_MS.
+  private heardFromRuntime_ = false;
+  // performance.now() of the first fallback arm; intervals here use the
+  // monotonic clock so a wall-clock change cannot stretch or skip them.
+  private bootStartedAt_: number|null = null;
 
   constructor() {
     super();
@@ -228,7 +246,7 @@ export class NexusViewElement extends CrLitElement {
   // Reveal the recovery overlay. Latches on the FIRST failure: the handshake
   // and loadabort can both fire for one dead load, and the first has the more
   // useful URL. Also dismisses the boot welcome — otherwise the splash would
-  // sit there until its 25 s fallback while the recovery UI waits underneath.
+  // sit there until its fallback while the recovery UI waits underneath.
   private onGuestFailure_(guestUrl: string|null, reason: string) {
     if (this.guestFailureUrl_ !== null) {
       return;
@@ -241,6 +259,7 @@ export class NexusViewElement extends CrLitElement {
       this.onBootWelcomeClosed_();
     }
     this.clearDismissBootWelcomeFallbackTimer_();
+    this.clearDismissHoldTimer_();
     this.requestUpdate();
   }
 
@@ -322,6 +341,7 @@ export class NexusViewElement extends CrLitElement {
   // free-form string on the wire so a newer guest can add stages without
   // breaking us; an unknown value is ignored by advanceLoadingStage_.
   private onBootProgress_(payload: BootProgressPayload) {
+    this.noteRuntimeHeard_();
     // Re-arm on EVERY progress signal, not only forward advances: the worker
     // re-broadcasts its current stage every few seconds during phases with no
     // stage boundary of their own (MCP connect, transcript hydration, engine
@@ -368,6 +388,7 @@ export class NexusViewElement extends CrLitElement {
       this.bootProgressUnsubscribe_ = null;
     }
     this.clearDismissBootWelcomeFallbackTimer_();
+    this.clearDismissHoldTimer_();
     this.clearFirstRunNoteTimer_();
     window.removeEventListener('online', this.onConnectionChange_);
     window.removeEventListener('offline', this.onConnectionChange_);
@@ -380,13 +401,30 @@ export class NexusViewElement extends CrLitElement {
     // latch: a slow first boot gets its ready signal after the fallback has
     // already dismissed the welcome.
     if (reason === 'signal') {
+      this.noteRuntimeHeard_();
       this.recordRuntimeBooted_();
     }
     if (this.bootWelcomeDismissed_) {
       return;
     }
+    // A build time that just reached the footer stays readable before the
+    // guest's ready signal closes the welcome; the fallback does not wait.
+    const hold = reason === 'signal' ?
+        welcomeDismissDelayMs(this.buildTimeShownAt_, performance.now()) :
+        0;
+    if (hold > 0) {
+      if (this.dismissHoldTimer_ === null) {
+        this.dismissHoldTimer_ = setTimeout(() => {
+          this.dismissHoldTimer_ = null;
+          this.buildTimeShownAt_ = null;
+          this.onDismissBootWelcome_(reason);
+        }, hold);
+      }
+      return;
+    }
     this.bootWelcomeDismissed_ = true;
     this.clearDismissBootWelcomeFallbackTimer_();
+    this.clearDismissHoldTimer_();
     this.onBootWelcomeClosed_();
     this.requestUpdate();
     // A layout that arrived during boot (e.g. the SharedWorker's
@@ -396,15 +434,21 @@ export class NexusViewElement extends CrLitElement {
   }
 
   private onMainContentsLayout_(payload: MainContentsLayoutPayload) {
+    this.noteRuntimeHeard_();
     this.mainContentsLayout_ = payload;
     this.applyMainContentsLayout_();
   }
 
   private onBuildInfo_(payload: BuildInfoPayload) {
+    this.noteRuntimeHeard_();
     if (payload.buildTime === this.buildTime_) {
       return;
     }
     this.buildTime_ = payload.buildTime;
+    if (!this.bootWelcomeDismissed_ && this.buildTime_ &&
+        this.buildTimeShownAt_ === null) {
+      this.buildTimeShownAt_ = performance.now();
+    }
     // Only the overlay renders it, so a re-render after dismissal is wasted;
     // still cheap and harmless (the overlay is gone from the tree by then).
     this.requestUpdate();
@@ -461,15 +505,46 @@ export class NexusViewElement extends CrLitElement {
       return;
     }
     this.clearDismissBootWelcomeFallbackTimer_();
+    const now = performance.now();
+    if (this.bootStartedAt_ === null) {
+      this.bootStartedAt_ = now;
+    }
     this.dismissBootWelcomeFallbackTimer_ = setTimeout(
-        () => this.onDismissBootWelcome_('timeout'),
-        DISMISS_BOOT_WELCOME_FALLBACK_MS);
+        () => this.onDismissBootWelcomeFallback_(),
+        welcomeFallbackDelayMs(
+            DISMISS_BOOT_WELCOME_FALLBACK_MS, this.heardFromRuntime_,
+            this.bootStartedAt_, now));
+  }
+
+  // The fallback expired. While the runtime has not answered on this panel's
+  // topic it only re-arms (bounded by RUNTIME_SILENT_FALLBACK_CAP_MS): the
+  // first start of a runtime is slow, not a guest that never dismisses.
+  private onDismissBootWelcomeFallback_() {
+    this.dismissBootWelcomeFallbackTimer_ = null;
+    if (welcomeFallbackMayFire(
+            this.heardFromRuntime_, this.bootStartedAt_ ?? performance.now(),
+            performance.now())) {
+      this.onDismissBootWelcome_('timeout');
+      return;
+    }
+    this.armDismissBootWelcomeFallback_();
+  }
+
+  private noteRuntimeHeard_() {
+    this.heardFromRuntime_ = true;
   }
 
   private clearDismissBootWelcomeFallbackTimer_() {
     if (this.dismissBootWelcomeFallbackTimer_ !== null) {
       clearTimeout(this.dismissBootWelcomeFallbackTimer_);
       this.dismissBootWelcomeFallbackTimer_ = null;
+    }
+  }
+
+  private clearDismissHoldTimer_() {
+    if (this.dismissHoldTimer_ !== null) {
+      clearTimeout(this.dismissHoldTimer_);
+      this.dismissHoldTimer_ = null;
     }
   }
 

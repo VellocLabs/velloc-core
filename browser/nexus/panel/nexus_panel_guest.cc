@@ -4,7 +4,10 @@
 
 #include "custom_browser/browser/nexus/panel/nexus_panel_guest.h"
 
+#include "base/supports_user_data.h"
 #include "components/guest_view/browser/guest_view_base.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
@@ -12,6 +15,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
+#include "custom_browser/chromium_hooks/hook_dispatcher.h"
 
 namespace nexus {
 
@@ -40,6 +44,15 @@ bool IsNexusPanelGuestContents(content::WebContents* contents) {
   content::RenderFrameHost* main_frame = contents->GetPrimaryMainFrame();
   return IsNexusPanelGuest(
       guest_view::GuestViewBase::FromRenderFrameHost(main_frame), *main_frame);
+}
+
+bool IsNexusRuntimeGroupProcess(content::RenderProcessHost* host) {
+  using Held = base::UserDataAdapter<content::SiteInstance>;
+  content::SiteInstance* runtime =
+      Held::Get(host->GetBrowserContext(),
+                custom_browser::NexusGuestGroupsUserDataKey(
+                    custom_browser::NexusGuestGroupsSlot::kRuntime));
+  return runtime && runtime->HasProcess() && runtime->GetProcess() == host;
 }
 
 }  // namespace nexus

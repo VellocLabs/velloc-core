@@ -15,10 +15,10 @@
 
 namespace nexus {
 
-// Keeps a "nexus" partition renderer that hosts no frame at USER_BLOCKING:
-// the one holding the runtime SharedWorker before a guest frame joins it,
-// which no vote covers (the partition has no worker nodes). Renderers with
-// frames are left to the frame votes (P-2).
+// Keeps the runtime group's renderer at USER_BLOCKING while it hosts no
+// frame: it holds the runtime SharedWorker before the runtime host guest's
+// frame joins it, and no vote covers that (the partition has no worker
+// nodes). With a frame, the frame votes place it (P-2).
 //
 // Contract: on the graph's sequence (UI thread), and added to the graph
 // after the process priority policy so its override is applied last.
@@ -78,9 +78,9 @@ class NexusWorkerProcessPriority
   absl::flat_hash_set<raw_ptr<const performance_manager::ProcessNode>> raised_;
 };
 
-// The production `is_nexus_renderer`: the renderer's RenderProcessHost is in
-// the "nexus" storage partition.
-bool IsNexusPartitionRenderer(
+// The production `is_nexus_renderer`: the renderer is its context's runtime
+// guest group process.
+bool IsNexusRuntimeRenderer(
     const performance_manager::ProcessNode* process_node);
 
 // The production `set_override`: RenderProcessHost::SetPriorityOverride.
@@ -89,7 +89,7 @@ void SetRendererPriorityOverride(
     base::Process::Priority priority);
 
 // Passes a NexusWorkerProcessPriority to the performance manager's graph.
-// No-op when the performance manager is absent.
+// No-op when the performance manager or its process priority policy is off.
 void InstallNexusWorkerProcessPriority();
 
 }  // namespace nexus

@@ -20,24 +20,22 @@
 #include "base/process/process.h"
 #include "base/process/process_iterator.h"
 #include "base/process/process_metrics.h"
-#include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_child_process_host_iterator.h"
-#include "content/public/browser/browser_context.h"
 #include "content/public/browser/child_process_data.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/shared_worker_service.h"
-#include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/common/process_type.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
+#include "custom_browser/browser/nexus/panel/nexus_panel_guest.h"
 #include "custom_browser/browser/nexus/panel/nexus_priority_trace.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
-#include "custom_browser/chromium_hooks/hook_dispatcher.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -102,15 +100,6 @@ class WorkerProcesses : public content::SharedWorkerService::Observer {
   std::set<const void*> observed_;
   std::map<blink::SharedWorkerToken, content::ChildProcessId> workers_;
 };
-
-bool IsRuntimeGroupProcess(content::RenderProcessHost* host) {
-  using Held = base::UserDataAdapter<content::SiteInstance>;
-  content::SiteInstance* runtime =
-      Held::Get(host->GetBrowserContext(),
-                custom_browser::NexusGuestGroupsUserDataKey(
-                    custom_browser::NexusGuestGroupsSlot::kRuntime));
-  return runtime && runtime->HasProcess() && runtime->GetProcess() == host;
-}
 
 void ReadOsState(const base::Process& process, PriorityTraceProcess& out) {
   if (!process.IsValid()) {
@@ -187,7 +176,7 @@ void ReadAndLog(base::TimeDelta uptime, std::vector<Found> found) {
       }
     }
   }
-  LOG(ERROR) << FormatPriorityTrace(uptime, procs);
+  NEXUS_RELEASE_E2E_TRACE() << FormatPriorityTrace(uptime, procs);
 }
 
 class PriorityTraceSampler {
@@ -214,7 +203,7 @@ class PriorityTraceSampler {
       int frames = 0;
       host->ForEachRenderFrameHost(
           [&frames](content::RenderFrameHost*) { ++frames; });
-      found.push_back({IsRuntimeGroupProcess(host) ? "runtime" : "guest",
+      found.push_back({IsNexusRuntimeGroupProcess(host) ? "runtime" : "guest",
                        host->GetProcess().Duplicate(), host->GetPriority(),
                        frames, workers_.CountIn(host->GetID())});
     }
@@ -227,7 +216,7 @@ class PriorityTraceSampler {
     }
     base::ThreadPool::PostTask(
         FROM_HERE,
-        {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
         base::BindOnce(&ReadAndLog, base::TimeTicks::Now() - started_,
                        std::move(found)));

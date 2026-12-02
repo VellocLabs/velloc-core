@@ -45,6 +45,7 @@ source_set("panel_guest") {
   ]
 
   deps = [
+    "//base",
     "//components/guest_view/browser",
     "//content/public/browser",
     "//content/public/common",
@@ -98,9 +99,11 @@ source_set("priority_trace_sampler") {
   ]
 
   deps = [
+    ":panel_guest",
     ":priority_trace",
     "//base",
     "//content/public/browser",
+    "//custom_browser/browser/nexus:release_e2e_switch",
     "//content/public/common",
     "//custom_browser/chromium_hooks:hook_core",
     "//third_party/blink/public/common",

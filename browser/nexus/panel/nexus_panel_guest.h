@@ -7,6 +7,7 @@
 
 namespace content {
 class RenderFrameHost;
+class RenderProcessHost;
 class WebContents;
 }  // namespace content
 
@@ -28,6 +29,10 @@ bool IsNexusPanelGuest(const guest_view::GuestViewBase* guest,
 
 // Same test for a WebContents; false for anything that is not a guest.
 bool IsNexusPanelGuestContents(content::WebContents* contents);
+
+// True when `host` is the process of its context's runtime guest group: the
+// one the runtime SharedWorker and the runtime host guest run in (P-2).
+bool IsNexusRuntimeGroupProcess(content::RenderProcessHost* host);
 
 }  // namespace nexus
 

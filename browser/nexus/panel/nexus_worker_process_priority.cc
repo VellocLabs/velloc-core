@@ -7,15 +7,15 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "components/performance_manager/public/features.h"
 
 #include "components/performance_manager/public/performance_manager.h"
 #include "components/performance_manager/public/render_process_host_proxy.h"
 #include "content/public/browser/render_process_host.h"
-#include "content/public/browser/storage_partition.h"
-#include "content/public/browser/storage_partition_config.h"
 #include "content/public/common/process_type.h"
-#include "custom_browser/chromium_hooks/nexus_guest_groups.h"
+#include "custom_browser/browser/nexus/panel/nexus_panel_guest.h"
 
 namespace nexus {
 
@@ -110,11 +110,10 @@ void NexusWorkerProcessPriority::Update(const ProcessNode* process_node) {
   }
 }
 
-bool IsNexusPartitionRenderer(const ProcessNode* process_node) {
+bool IsNexusRuntimeRenderer(const ProcessNode* process_node) {
   content::RenderProcessHost* host =
       process_node->GetRenderProcessHostProxy().Get();
-  return host && host->GetStoragePartition()->GetConfig().partition_name() ==
-                     custom_browser::kNexusGuestPartitionName;
+  return host && IsNexusRuntimeGroupProcess(host);
 }
 
 void SetRendererPriorityOverride(const ProcessNode* process_node,
@@ -126,12 +125,16 @@ void SetRendererPriorityOverride(const ProcessNode* process_node,
 }
 
 void InstallNexusWorkerProcessPriority() {
-  if (!performance_manager::PerformanceManager::IsAvailable()) {
+  // The hand-back re-applies the aggregate as an override, which is only
+  // right while Chromium's process priority policy owns the override.
+  if (!performance_manager::PerformanceManager::IsAvailable() ||
+      !base::FeatureList::IsEnabled(
+          performance_manager::features::kPMProcessPriorityPolicy)) {
     return;
   }
   performance_manager::PerformanceManager::GetGraph()->PassToGraph(
       std::make_unique<NexusWorkerProcessPriority>(
-          base::BindRepeating(&IsNexusPartitionRenderer),
+          base::BindRepeating(&IsNexusRuntimeRenderer),
           base::BindRepeating(&SetRendererPriorityOverride)));
 }
 

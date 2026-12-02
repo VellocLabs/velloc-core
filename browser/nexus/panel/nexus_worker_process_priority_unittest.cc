@@ -14,6 +14,7 @@
 #include "components/performance_manager/graph/frame_node_impl.h"
 #include "components/performance_manager/graph/page_node_impl.h"
 #include "components/performance_manager/graph/process_node_impl.h"
+#include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/test_support/graph_test_harness.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -68,6 +69,32 @@ class NexusWorkerProcessPriorityTest : public GraphTestHarness {
     return std::nullopt;
   }
 
+  // Stands in for Chromium's process priority policy, which joins the graph
+  // first: it forces each aggregate change on the process.
+  class StockPolicy : public performance_manager::GraphOwnedDefaultImpl,
+                      public performance_manager::ProcessNodeObserver {
+   public:
+    explicit StockPolicy(
+        std::vector<std::pair<const ProcessNode*, Priority>>* calls)
+        : calls_(calls) {}
+    void OnPassedToGraph(performance_manager::Graph* graph) override {
+      graph->AddProcessNodeObserver(this);
+    }
+    void OnTakenFromGraph(performance_manager::Graph* graph) override {
+      graph->RemoveProcessNodeObserver(this);
+    }
+    void OnPriorityChanged(const ProcessNode* node, Priority) override {
+      calls_->emplace_back(node, node->GetPriority());
+    }
+
+   private:
+    raw_ptr<std::vector<std::pair<const ProcessNode*, Priority>>> calls_;
+  };
+
+  void InstallStockPolicy() {
+    graph()->PassToGraph(std::make_unique<StockPolicy>(&overrides_));
+  }
+
   std::set<const ProcessNode*> nexus_;
   std::vector<std::pair<const ProcessNode*, Priority>> overrides_;
   raw_ptr<NexusWorkerProcessPriority> policy_ = nullptr;
@@ -95,7 +122,7 @@ TEST_F(NexusWorkerProcessPriorityTest, RaisesARendererPresentAtInstall) {
   EXPECT_EQ(LastOverride(process.get()), Priority::kUserBlocking);
 }
 
-// Renderers of any other partition keep the stock priority.
+// Any other renderer keeps the stock priority.
 TEST_F(NexusWorkerProcessPriorityTest, LeavesOtherRenderersAlone) {
   Install();
   auto process = CreateBackgroundRenderer(/*nexus=*/false);
@@ -145,6 +172,29 @@ TEST_F(NexusWorkerProcessPriorityTest, ReappliesAfterAPriorityChange) {
 
   EXPECT_TRUE(policy_->IsRaised(process.get()));
   EXPECT_EQ(LastOverride(process.get()), Priority::kUserBlocking);
+}
+
+// Joined after the stock policy, its override is the one left standing when
+// the aggregate drops to the background class; once a frame joins, the
+// stock policy's next override is the aggregate again.
+TEST_F(NexusWorkerProcessPriorityTest, OverridesLastAfterTheStockPolicy) {
+  InstallStockPolicy();
+  Install();
+  auto process = CreateRendererProcessNode();
+  nexus_.insert(process.get());
+  process->set_priority(Priority::kUserBlocking);
+  overrides_.clear();
+
+  process->set_priority(Priority::kBestEffort);
+  ASSERT_EQ(overrides_.size(), 2u);
+  EXPECT_EQ(overrides_.front().second, Priority::kBestEffort);
+  EXPECT_EQ(LastOverride(process.get()), Priority::kUserBlocking);
+
+  auto page = CreateNode<PageNodeImpl>();
+  auto frame = CreateFrameNodeAutoId(process.get(), page.get());
+  process->set_priority(Priority::kUserBlocking);
+  EXPECT_EQ(LastOverride(process.get()), Priority::kUserBlocking);
+  EXPECT_FALSE(policy_->IsRaised(process.get()));
 }
 
 // A renderer already aggregated to USER_BLOCKING needs no override.

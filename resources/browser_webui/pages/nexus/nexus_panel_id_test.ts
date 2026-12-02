@@ -8,9 +8,8 @@ import {test} from 'node:test';
 
 import {
   BUILD_TIME_MIN_VISIBLE_MS,
-  WELCOME_STALL_NOTICE_MS,
+  shellRefusalIsFinal,
   welcomeDismissDelayMs,
-  welcomeStallDelayMs,
 } from './nexus_panel_id.ts';
 
 test('a dismissal with no build time shown closes at once', () => {
@@ -27,9 +26,14 @@ test('a build time shown long enough before the dismissal adds no delay', () => 
   assert.equal(welcomeDismissDelayMs(1_000, 30_000), 0);
 });
 
-test('the reload offer comes a fixed time after the last sign of progress', () => {
-  assert.equal(welcomeStallDelayMs(0, 0), WELCOME_STALL_NOTICE_MS);
-  assert.equal(welcomeStallDelayMs(10_000, 15_000), WELCOME_STALL_NOTICE_MS - 5_000);
-  assert.equal(welcomeStallDelayMs(10_000, 10_000 + WELCOME_STALL_NOTICE_MS), 0);
-  assert.equal(welcomeStallDelayMs(0, 10 * WELCOME_STALL_NOTICE_MS), 0);
+test('a refusal that ends the panel\'s signals for this load is final', () => {
+  for (const code of ['protocol_too_old', 'protocol_too_new', 'unauthorized', 'runtime_unavailable']) {
+    assert.equal(shellRefusalIsFinal(code), true, code);
+  }
+});
+
+test('a replaced panel, a runtime shutting down and an unknown code are not final', () => {
+  for (const code of ['replaced', 'shutting_down', 'something_new', '']) {
+    assert.equal(shellRefusalIsFinal(code), false, code);
+  }
 });

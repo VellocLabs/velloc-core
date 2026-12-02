@@ -11,7 +11,7 @@
 
 import {connectPanelRuntime, type RuntimeClientHandle} from
     './nexus_runtime_client.js';
-import {panelId} from './nexus_panel_id.js';
+import {panelId, shellRefusalIsFinal} from './nexus_panel_id.js';
 
 export type UiEventHandler = () => void;
 
@@ -56,6 +56,7 @@ type WebviewElement = HTMLElement&{contentWindow?: WindowProxy|null};
 const WEBVIEW_POLL_INTERVAL_MS = 200;
 
 const dismissHandlers = new Set<UiEventHandler>();
+const signalsLostHandlers = new Set<UiEventHandler>();
 const layoutHandlers = new Set<MainContentsLayoutHandler>();
 const buildInfoHandlers = new Set<BuildInfoHandler>();
 const bootProgressHandlers = new Set<BootProgressHandler>();
@@ -199,6 +200,14 @@ function ensureConnected(): void {
         onReady: () => {
           connected = true;
         },
+        onBye: code => {
+          if (!shellRefusalIsFinal(code)) {
+            return;
+          }
+          for (const handler of signalsLostHandlers) {
+            handler();
+          }
+        },
         attach: (port, id) => {
           guestWindow.postMessage(
               {type: 'nexus-runtime-attach', nexus: true, panelId: id}, '*',
@@ -213,9 +222,8 @@ function ensureConnected(): void {
         },
       });
     } catch (e) {
-      // Every signal here has a fallback in `nexus_view.ts` (the dismiss
-      // timer, the last known rect), so a panel that cannot reach the runtime
-      // still shows a usable window.
+      // The panel stays without its shell signals for this load; the
+      // welcome's retry offer is the way out.
       console.warn(
           `[nexus-shell] not connected: ${
               e instanceof Error ? e.message : String(e)}`);
@@ -252,6 +260,14 @@ function subscribe<T>(set: Set<T>, handler: T): () => void {
 
 export function onDismissBootWelcome(handler: UiEventHandler): () => void {
   return subscribe(dismissHandlers, handler);
+}
+
+/**
+ * The runtime refused this panel for good: none of the signals above will
+ * come on this load.
+ */
+export function onShellSignalsLost(handler: UiEventHandler): () => void {
+  return subscribe(signalsLostHandlers, handler);
 }
 
 export function onMainContentsLayout(handler: MainContentsLayoutHandler):

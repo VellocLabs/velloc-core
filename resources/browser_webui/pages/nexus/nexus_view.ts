@@ -10,6 +10,7 @@ import {
   onBuildInfo,
   onDismissBootWelcome,
   onMainContentsLayout,
+  onShellSignalsLost,
   type BootProgressPayload,
   type BuildInfoPayload,
   type MainContentsLayoutPayload,
@@ -23,8 +24,8 @@ import {isNexusFirstRun} from './nexus_shared.js';
 import {LOADING_STAGE_ORDER, type LoadingStage} from './nexus_welcome.js';
 import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
 import {
+  WELCOME_STALL_NOTICE_MS,
   welcomeDismissDelayMs,
-  welcomeStallDelayMs,
 } from './nexus_panel_id.js';
 
 // How long a first run sits on the boot welcome before its subtitle switches
@@ -113,7 +114,8 @@ export class NexusViewElement extends CrLitElement {
   // Latches once: controls the <nexus-welcome> overlay AND the
   // <webview#nexusPane>'s visibility. Flipped on the
   // 'nexusDismissBootWelcome' event (fired when the React guest calls
-  // nexus.ui.dismissBootWelcome) or the fallback timer.
+  // nexus.ui.dismissBootWelcome), on a failed guest, or when the runtime
+  // refuses this panel for good.
   private bootWelcomeDismissed_ = false;
   // The guest runtime has never finished booting on this profile. Read once:
   // a reload after the first successful boot reads false.
@@ -153,6 +155,7 @@ export class NexusViewElement extends CrLitElement {
   // retries the guest by itself — the offline overlay promises exactly that.
   private readonly onConnectionChange_ = () => this.onConnectionChanged_();
   private dismissBootWelcomeUnsubscribe_: (() => void)|null = null;
+  private shellSignalsLostUnsubscribe_: (() => void)|null = null;
   private mainContentsLayoutUnsubscribe_: (() => void)|null = null;
   private buildInfoUnsubscribe_: (() => void)|null = null;
   private bootProgressUnsubscribe_: (() => void)|null = null;
@@ -175,6 +178,8 @@ export class NexusViewElement extends CrLitElement {
     // port, so even a missed live broadcast self-heals on attach.)
     this.dismissBootWelcomeUnsubscribe_ = onDismissBootWelcome(
         () => this.onDismissBootWelcome_());
+    this.shellSignalsLostUnsubscribe_ =
+        onShellSignalsLost(() => this.onShellSignalsLost_());
     this.mainContentsLayoutUnsubscribe_ = onMainContentsLayout(
         payload => this.onMainContentsLayout_(payload));
     this.buildInfoUnsubscribe_ = onBuildInfo(
@@ -361,6 +366,10 @@ export class NexusViewElement extends CrLitElement {
       this.dismissBootWelcomeUnsubscribe_();
       this.dismissBootWelcomeUnsubscribe_ = null;
     }
+    if (this.shellSignalsLostUnsubscribe_) {
+      this.shellSignalsLostUnsubscribe_();
+      this.shellSignalsLostUnsubscribe_ = null;
+    }
     if (this.mainContentsLayoutUnsubscribe_) {
       this.mainContentsLayoutUnsubscribe_();
       this.mainContentsLayoutUnsubscribe_ = null;
@@ -392,6 +401,12 @@ export class NexusViewElement extends CrLitElement {
     const hold =
         welcomeDismissDelayMs(this.buildTimeShownAt_, performance.now());
     if (hold > 0) {
+      // The boot is over: nothing is stalled while the build time is read.
+      this.clearWelcomeStallTimer_();
+      if (this.welcomeStalled_) {
+        this.welcomeStalled_ = false;
+        this.requestUpdate();
+      }
       if (this.dismissHoldTimer_ === null) {
         this.dismissHoldTimer_ = setTimeout(() => {
           this.dismissHoldTimer_ = null;
@@ -401,6 +416,20 @@ export class NexusViewElement extends CrLitElement {
       }
       return;
     }
+    this.closeWelcome_();
+  }
+
+  // The runtime refused this panel for good, so the ready signal cannot come:
+  // the welcome closes to show the guest as it is. Nothing is recorded as a
+  // finished boot.
+  private onShellSignalsLost_() {
+    if (this.bootWelcomeDismissed_) {
+      return;
+    }
+    this.closeWelcome_();
+  }
+
+  private closeWelcome_() {
     this.bootWelcomeDismissed_ = true;
     this.clearWelcomeStallTimer_();
     this.clearDismissHoldTimer_();
@@ -477,7 +506,8 @@ export class NexusViewElement extends CrLitElement {
   // from now, so the offer follows "no progress for a while", not total boot
   // time. Nothing here closes the welcome.
   private noteBootProgress_() {
-    if (this.bootWelcomeDismissed_) {
+    if (this.bootWelcomeDismissed_ || this.dismissHoldTimer_ !== null ||
+        !this.isConnected) {
       return;
     }
     this.clearWelcomeStallTimer_();
@@ -485,12 +515,11 @@ export class NexusViewElement extends CrLitElement {
       this.welcomeStalled_ = false;
       this.requestUpdate();
     }
-    const now = performance.now();
     this.welcomeStallTimer_ = setTimeout(() => {
       this.welcomeStallTimer_ = null;
       this.welcomeStalled_ = true;
       this.requestUpdate();
-    }, welcomeStallDelayMs(now, now));
+    }, WELCOME_STALL_NOTICE_MS);
   }
 
   private clearWelcomeStallTimer_() {

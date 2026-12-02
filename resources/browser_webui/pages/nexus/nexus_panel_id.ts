@@ -23,7 +23,9 @@ export function panelId(): string {
  * When the boot welcome may close: only on the guest's own signal, and a
  * build time it shows stays readable first (P-6). No clock closes it: after
  * WELCOME_STALL_NOTICE_MS with no sign of progress it offers a reload and
- * goes on waiting. Pure, so the rules are testable without a browser.
+ * goes on waiting. A runtime that refuses the panel for good closes it, since
+ * the signal can no longer come. Pure, so the rules are testable without a
+ * browser.
  */
 
 export const BUILD_TIME_MIN_VISIBLE_MS = 2_000;
@@ -43,9 +45,13 @@ export function welcomeDismissDelayMs(
 }
 
 /**
- * Milliseconds until the welcome offers a reload: WELCOME_STALL_NOTICE_MS
- * after the last sign of progress.
+ * Whether the runtime's `bye` to this panel means its shell signals will never
+ * come on this load, so the welcome has nothing left to wait for: a protocol
+ * version the runtime does not serve, a refused panel, or a runtime that did
+ * not come up. A panel that was replaced, or a runtime that is shutting down,
+ * is followed by a new connection instead. An unknown code is not final.
  */
-export function welcomeStallDelayMs(lastProgressAt: number, now: number): number {
-  return Math.max(0, lastProgressAt + WELCOME_STALL_NOTICE_MS - now);
+export function shellRefusalIsFinal(code: string): boolean {
+  return code === 'protocol_too_old' || code === 'protocol_too_new' ||
+      code === 'unauthorized' || code === 'runtime_unavailable';
 }

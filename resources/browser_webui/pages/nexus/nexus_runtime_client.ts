@@ -38,6 +38,8 @@ export interface RuntimeClientOptions {
   onEvent: ShellEventHandler;
   /** Called once the runtime answers `welcome`. */
   onReady?: (welcome: WelcomeFrame) => void;
+  /** Called when the runtime ends the connection with `bye`, with its code. */
+  onBye?: (code: string) => void;
 }
 
 export interface RuntimeClientHandle {
@@ -50,10 +52,10 @@ let nextRequestId = 1;
 /**
  * Open one connection and subscribe to this panel's shell topic.
  *
- * Failure is silent by design: every signal on this topic has a fallback in
- * `nexus_view.ts` (the dismiss timer, the last known rect), because a panel
- * that cannot reach the runtime must still show a usable window — including
- * against a guest whose protocol version this build predates.
+ * Nothing here retries. A `bye` is handed to `onBye`: a panel the runtime
+ * refuses for good must still show a usable window, including against a
+ * guest whose protocol version this build predates, so its owner stops
+ * waiting for this topic's signals.
  */
 export function connectPanelRuntime(options: RuntimeClientOptions):
     RuntimeClientHandle {
@@ -101,9 +103,12 @@ export function connectPanelRuntime(options: RuntimeClientOptions):
       options.onEvent({type: evt.type, payload: evt.payload, form: evt.form});
       return;
     }
-    // `bye` (including a version the runtime does not serve) leaves this page
-    // on its fallbacks rather than in a retry loop: a panel is rebuilt with
-    // the browser, and the guest that outgrew it will come with a new one.
+    // `bye` (including a version the runtime does not serve) is reported and
+    // not retried: a panel is rebuilt with the browser, and the guest that
+    // outgrew it will come with a new one.
+    if (frame.kind === 'bye') {
+      options.onBye?.(frame.code);
+    }
   };
 
   port.addEventListener('message', onMessage);

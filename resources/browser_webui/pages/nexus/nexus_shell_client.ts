@@ -11,7 +11,12 @@
 
 import {connectPanelRuntime, type RuntimeClientHandle} from
     './nexus_runtime_client.js';
-import {panelId} from './nexus_panel_id.js';
+import {
+  BOOT_WAIT_NOTICE_MS,
+  bootWaitNotice,
+  panelId,
+  shellRefusalIsFinal,
+} from './nexus_panel_id.js';
 
 export type UiEventHandler = () => void;
 
@@ -53,10 +58,10 @@ export type BootProgressHandler = (payload: BootProgressPayload) => void;
 
 type WebviewElement = HTMLElement&{contentWindow?: WindowProxy|null};
 
-const WEBVIEW_READY_TIMEOUT_MS = 30_000;
 const WEBVIEW_POLL_INTERVAL_MS = 200;
 
 const dismissHandlers = new Set<UiEventHandler>();
+const signalsLostHandlers = new Set<UiEventHandler>();
 const layoutHandlers = new Set<MainContentsLayoutHandler>();
 const buildInfoHandlers = new Set<BuildInfoHandler>();
 const bootProgressHandlers = new Set<BootProgressHandler>();
@@ -114,18 +119,26 @@ function resolveNexusWebview(): WebviewElement|null {
   return null;
 }
 
+// Resolves once the guest <webview> has a content window. The element and
+// its window appear with no event this page can listen for, so it looks again
+// every WEBVIEW_POLL_INTERVAL_MS; no clock ends the wait.
 async function waitForWebviewReady(): Promise<WebviewElement> {
-  const startTime = Date.now();
-  while (Date.now() - startTime < WEBVIEW_READY_TIMEOUT_MS) {
+  const since = performance.now();
+  let reported = false;
+  for (;;) {
     const webview = resolveNexusWebview();
     if (webview?.contentWindow) {
       return webview;
     }
+    const waited = performance.now() - since;
+    if (!reported && waited >= BOOT_WAIT_NOTICE_MS) {
+      reported = true;
+      console.warn(bootWaitNotice(
+          'shell client', 'the content window of the guest webview', waited));
+    }
     await new Promise(
         resolve => window.setTimeout(resolve, WEBVIEW_POLL_INTERVAL_MS));
   }
-  throw new Error(
-      `nexus-shell: webview not ready after ${WEBVIEW_READY_TIMEOUT_MS}ms`);
 }
 
 /** Snapshot payload of `shell/<panelId>` — the panel's whole chrome state. */
@@ -200,6 +213,14 @@ function ensureConnected(): void {
         onReady: () => {
           connected = true;
         },
+        onBye: code => {
+          if (!shellRefusalIsFinal(code)) {
+            return;
+          }
+          for (const handler of signalsLostHandlers) {
+            handler();
+          }
+        },
         attach: (port, id) => {
           guestWindow.postMessage(
               {type: 'nexus-runtime-attach', nexus: true, panelId: id}, '*',
@@ -214,9 +235,8 @@ function ensureConnected(): void {
         },
       });
     } catch (e) {
-      // Every signal here has a fallback in `nexus_view.ts` (the dismiss
-      // timer, the last known rect), so a panel that cannot reach the runtime
-      // still shows a usable window.
+      // The panel stays without its shell signals for this load; the
+      // welcome's retry offer is the way out.
       console.warn(
           `[nexus-shell] not connected: ${
               e instanceof Error ? e.message : String(e)}`);
@@ -253,6 +273,14 @@ function subscribe<T>(set: Set<T>, handler: T): () => void {
 
 export function onDismissBootWelcome(handler: UiEventHandler): () => void {
   return subscribe(dismissHandlers, handler);
+}
+
+/**
+ * The runtime refused this panel for good: none of the signals above will
+ * come on this load.
+ */
+export function onShellSignalsLost(handler: UiEventHandler): () => void {
+  return subscribe(signalsLostHandlers, handler);
 }
 
 export function onMainContentsLayout(handler: MainContentsLayoutHandler):

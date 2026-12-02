@@ -8,10 +8,11 @@ import {test} from 'node:test';
 
 import {
   BUILD_TIME_MIN_VISIBLE_MS,
-  RUNTIME_SILENT_FALLBACK_CAP_MS,
+  bootWaitNotice,
+  guestHasAnswered,
+  guestStageIsProgress,
+  shellRefusalIsFinal,
   welcomeDismissDelayMs,
-  welcomeFallbackDelayMs,
-  welcomeFallbackMayFire,
 } from './nexus_panel_id.ts';
 
 test('a dismissal with no build time shown closes at once', () => {
@@ -28,23 +29,35 @@ test('a build time shown long enough before the dismissal adds no delay', () => 
   assert.equal(welcomeDismissDelayMs(1_000, 30_000), 0);
 });
 
-test('the fallback waits while the runtime has not answered', () => {
-  assert.equal(welcomeFallbackMayFire(false, 0, 25_000), false);
-  assert.equal(welcomeFallbackMayFire(false, 0, RUNTIME_SILENT_FALLBACK_CAP_MS - 1), false);
+test('a refusal that ends the panel\'s signals for this load is final', () => {
+  for (const code of ['protocol_too_old', 'protocol_too_new', 'unauthorized', 'runtime_unavailable']) {
+    assert.equal(shellRefusalIsFinal(code), true, code);
+  }
 });
 
-test('the fallback fires once the runtime answered, or at the cap', () => {
-  assert.equal(welcomeFallbackMayFire(true, 0, 25_000), true);
-  assert.equal(welcomeFallbackMayFire(false, 0, RUNTIME_SILENT_FALLBACK_CAP_MS), true);
+test('a replaced panel, a runtime shutting down and an unknown code are not final', () => {
+  for (const code of ['replaced', 'shutting_down', 'something_new', '']) {
+    assert.equal(shellRefusalIsFinal(code), false, code);
+  }
 });
 
-test('a silent runtime\'s last fallback check lands on the cap', () => {
-  assert.equal(welcomeFallbackDelayMs(25_000, false, 0, 0), 25_000);
-  assert.equal(welcomeFallbackDelayMs(25_000, false, 0, 75_000),
-      RUNTIME_SILENT_FALLBACK_CAP_MS - 75_000);
-  assert.equal(welcomeFallbackDelayMs(25_000, false, 0, RUNTIME_SILENT_FALLBACK_CAP_MS + 1), 0);
+test('the guest has answered from the stage after the handshake ack', () => {
+  assert.equal(guestHasAnswered('starting'), false);
+  assert.equal(guestHasAnswered('connecting'), false);
+  for (const stage of ['linking', 'loading', 'rendering', 'finalizing']) {
+    assert.equal(guestHasAnswered(stage), true, stage);
+  }
 });
 
-test('once the runtime answered the fallback keeps its full window', () => {
-  assert.equal(welcomeFallbackDelayMs(25_000, true, 0, 89_000), 25_000);
+test('a boot wait notice names the step, what it waits for and for how long', () => {
+  assert.equal(
+      bootWaitNotice('bridge bootstrap', 'the ports', 5_200),
+      '[nexus-boot] bridge bootstrap: still waiting for the ports after 5 s');
+});
+
+test('a repeated guest stage is not boot progress; a new one is', () => {
+  assert.equal(guestStageIsProgress(null, 'rendering'), true);
+  assert.equal(guestStageIsProgress('rendering', 'rendering'), false);
+  assert.equal(guestStageIsProgress('rendering', 'sessions'), true);
+  assert.equal(guestStageIsProgress('sessions', 'a-stage-of-a-newer-guest'), true);
 });

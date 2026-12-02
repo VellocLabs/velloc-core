@@ -13,6 +13,7 @@ import {
   CrLitElement,
   css,
   html,
+  nothing,
   type CSSResultGroup,
 } from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
@@ -275,6 +276,42 @@ export class NexusWelcomeElement extends CrLitElement {
       text-wrap: balance;
     }
 
+    /* Shown when boot has made no progress for a while: a line and one
+     * button. The overlay is a drag handle, so the button opts out. */
+    .welcome-stalled {
+      margin-top: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      font-size: 14px;
+      line-height: 1.4;
+      color: var(--text-secondary);
+      max-width: 440px;
+      text-align: center;
+      text-wrap: balance;
+    }
+
+    .welcome-stalled button {
+      -webkit-app-region: no-drag;
+      font: inherit;
+      color: var(--text-primary);
+      background: transparent;
+      border: 1px solid color-mix(in srgb, var(--text-primary) 30%, transparent);
+      border-radius: 8px;
+      padding: 6px 16px;
+      cursor: pointer;
+    }
+
+    .welcome-stalled button:hover {
+      background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+    }
+
+    .welcome-stalled button:focus-visible {
+      outline: 2px solid var(--text-primary);
+      outline-offset: 2px;
+    }
+
     .visually-hidden {
       position: absolute;
       width: 1px;
@@ -357,6 +394,27 @@ export class NexusWelcomeElement extends CrLitElement {
     this.requestUpdate();
   }
 
+  // Set by <nexus-view> when boot has shown no progress for a while: the
+  // welcome then says so and offers a reload. It stays up either way.
+  private stalled_ = false;
+
+  get stalled(): boolean {
+    return this.stalled_;
+  }
+
+  set stalled(value: boolean) {
+    if (value === this.stalled_) {
+      return;
+    }
+    this.stalled_ = value;
+    this.requestUpdate();
+  }
+
+  private onReloadClick_() {
+    this.dispatchEvent(new CustomEvent(
+        'nexus-welcome-reload', {bubbles: true, composed: true}));
+  }
+
   // Format an ISO build timestamp for the footer, matching the guest's
   // formatBuildTime() options so the boot overlay and the About page render
   // the same "Jul 11, 2026, 5:30 PM" form. Empty for missing/invalid input.
@@ -410,6 +468,14 @@ export class NexusWelcomeElement extends CrLitElement {
             data-first-run-note=${this.firstRunNote_ ? 'shown' : 'hidden'}
             aria-live="polite">${subtitle}</div>
       </div>
+      ${this.stalled_ ? html`
+        <div class="welcome-stalled" id="welcomeStalled" role="status">
+          <span>${getString('customBrowserNexusWelcomeStalled')}</span>
+          <button id="welcomeReload" @click=${this.onReloadClick_}>
+            ${getString('customBrowserNexusGuestRecoveryRetry')}
+          </button>
+        </div>
+      ` : nothing}
       <div class="welcome-footer">
         ${segments.map((seg, i) => html`${
             i > 0 ? html`<span class="sep"> · </span>` : ''}${seg}`)}

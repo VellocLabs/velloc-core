@@ -20,13 +20,28 @@ export function panelId(): string {
 }
 
 /**
- * When the boot welcome may close: a build time it shows stays readable, and
- * the dismiss fallback waits while the runtime is silent (P-6). Pure, so the
- * rules are testable without a browser.
+ * When the boot welcome may close: only on the guest's own signal, and a
+ * build time it shows stays readable first (P-6). No clock closes it: after
+ * WELCOME_STALL_NOTICE_MS with no sign of progress it offers a reload and
+ * goes on waiting. A runtime that refuses the panel for good closes it, since
+ * the signal cannot come on that load. Pure, so the rules are testable without
+ * a browser.
  */
 
 export const BUILD_TIME_MIN_VISIBLE_MS = 2_000;
-export const RUNTIME_SILENT_FALLBACK_CAP_MS = 90_000;
+export const WELCOME_STALL_NOTICE_MS = 25_000;
+/**
+ * A boot wait with no deadline still unanswered after this long is reported
+ * once in the console, naming what it waits for. It decides nothing.
+ */
+export const BOOT_WAIT_NOTICE_MS = 5_000;
+
+/** The console line for a boot wait that passed BOOT_WAIT_NOTICE_MS. */
+export function bootWaitNotice(
+    step: string, waitingFor: string, waitedMs: number): string {
+  return `[nexus-boot] ${step}: still waiting for ${waitingFor} after ${
+      Math.round(waitedMs / 1000)} s`;
+}
 
 /**
  * Milliseconds a dismissal must still wait. `buildTimeShownAt` is when the
@@ -42,25 +57,32 @@ export function welcomeDismissDelayMs(
 }
 
 /**
- * Whether an expired dismiss fallback may close the welcome. `bootStartedAt`
- * is when the panel armed its first fallback.
+ * Whether the runtime's `bye` to this panel means its shell signals will never
+ * come on this load, so the welcome has nothing left to wait for: a protocol
+ * version the runtime does not serve, a refused panel, or a runtime that did
+ * not come up. A panel that was replaced, or a runtime that is shutting down,
+ * is followed by a new connection instead. An unknown code is not final.
  */
-export function welcomeFallbackMayFire(
-    heardFromRuntime: boolean, bootStartedAt: number, now: number): boolean {
-  return heardFromRuntime || now - bootStartedAt >= RUNTIME_SILENT_FALLBACK_CAP_MS;
+export function shellRefusalIsFinal(code: string): boolean {
+  return code === 'protocol_too_old' || code === 'protocol_too_new' ||
+      code === 'unauthorized' || code === 'runtime_unavailable';
 }
 
 /**
- * Milliseconds until the next dismiss-fallback check: `fallbackMs`, cut short
- * while the runtime is silent so the check lands on the cap, not past it.
+ * Whether a handshake stage means the guest has answered. Before that the
+ * handshake's own deadline reports a guest that did not load, so the welcome
+ * does not offer a reload of its own.
  */
-export function welcomeFallbackDelayMs(
-    fallbackMs: number, heardFromRuntime: boolean, bootStartedAt: number,
-    now: number): number {
-  if (heardFromRuntime) {
-    return fallbackMs;
-  }
-  return Math.min(
-      fallbackMs,
-      Math.max(0, bootStartedAt + RUNTIME_SILENT_FALLBACK_CAP_MS - now));
+export function guestHasAnswered(stage: string): boolean {
+  return stage !== 'starting' && stage !== 'connecting';
+}
+
+/**
+ * Whether a stage the guest reports is boot progress. The worker repeats its
+ * current stage on a clock, whether or not the boot moves, so a repeat is not
+ * progress: only a stage other than the last one reported is.
+ */
+export function guestStageIsProgress(
+    lastReported: string|null, stage: string): boolean {
+  return stage !== lastReported;
 }

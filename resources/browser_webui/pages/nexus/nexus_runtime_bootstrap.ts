@@ -10,7 +10,7 @@ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 
 import type {LoadingStage} from './nexus_welcome.js';
 import {startHostThemeSync} from './nexus_host_theme.js';
-import {panelId} from './nexus_panel_id.js';
+import {BOOT_WAIT_NOTICE_MS, bootWaitNotice, panelId} from './nexus_panel_id.js';
 import {invalidateShellClient} from './nexus_shell_client.js';
 
 // Reports host-side handshake progress to the boot-welcome overlay's footer.
@@ -28,7 +28,6 @@ export type BootFailureReporter = (detail: {
 
 const NEXUS_INIT_PING_INTERVAL_MS = 100;
 const NEXUS_INIT_TIMEOUT_MS = 30_000;
-const BRIDGE_BOOTSTRAP_TIMEOUT_MS = 30_000;
 // Fragment that marks the runtime host page; the guest's entry reads it.
 const RUNTIME_HOST_FRAGMENT = 'role=runtime-host';
 // A guest whose renderer died is loaded again, at most this many times per
@@ -167,13 +166,15 @@ function waitForBootstrapAndForward(
       reject(new Error('nexus-bridge-bootstrap aborted'));
       return;
     }
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-
+    // Reports the wait once; it goes on until the message or an abort.
+    const notice = setTimeout(() => {
+      console.warn(bootWaitNotice(
+          'bridge bootstrap',
+          'the nexus-bridge-bootstrap message and its ports',
+          BOOT_WAIT_NOTICE_MS));
+    }, BOOT_WAIT_NOTICE_MS);
     const cleanup = () => {
-      if (timeout) {
-        clearTimeout(timeout);
-        timeout = null;
-      }
+      clearTimeout(notice);
       window.removeEventListener('message', onMessage);
       signal?.removeEventListener('abort', onAbort);
     };
@@ -239,11 +240,6 @@ function waitForBootstrapAndForward(
 
     window.addEventListener('message', onMessage);
     signal?.addEventListener('abort', onAbort);
-    timeout = setTimeout(() => {
-      cleanup();
-      reject(new Error(`nexus-bridge-bootstrap timed out after ${
-          BRIDGE_BOOTSTRAP_TIMEOUT_MS}ms`));
-    }, BRIDGE_BOOTSTRAP_TIMEOUT_MS);
   });
 }
 

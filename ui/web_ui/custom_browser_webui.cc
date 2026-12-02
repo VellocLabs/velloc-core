@@ -178,6 +178,7 @@ void AddNexusStrings(content::WebUIDataSource* html_source) {
       {"customBrowserNexusGuestOfflineTitle", IDS_NEXUS_GUEST_OFFLINE_TITLE},
       {"customBrowserNexusWelcomeFirstRunPatience",
        IDS_NEXUS_WELCOME_FIRST_RUN_PATIENCE},
+      {"customBrowserNexusWelcomeStalled", IDS_NEXUS_WELCOME_STALLED},
   };
   html_source->AddLocalizedStrings(kNexusStrings);
   // The language the strings above are in; the boot welcome compares it with

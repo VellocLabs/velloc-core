@@ -24,6 +24,7 @@ import {isNexusFirstRun} from './nexus_shared.js';
 import {LOADING_STAGE_ORDER, type LoadingStage} from './nexus_welcome.js';
 import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
 import {
+  bootWaitNotice,
   guestHasAnswered,
   WELCOME_STALL_NOTICE_MS,
   welcomeDismissDelayMs,
@@ -522,6 +523,10 @@ export class NexusViewElement extends CrLitElement {
     this.welcomeStallTimer_ = setTimeout(() => {
       this.welcomeStallTimer_ = null;
       this.welcomeStalled_ = true;
+      console.warn(bootWaitNotice(
+          `welcome (stage ${this.loadingStage_})`,
+          'boot progress or the ready signal of the guest',
+          WELCOME_STALL_NOTICE_MS));
       this.requestUpdate();
     }, WELCOME_STALL_NOTICE_MS);
   }

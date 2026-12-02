@@ -30,6 +30,18 @@ export function panelId(): string {
 
 export const BUILD_TIME_MIN_VISIBLE_MS = 2_000;
 export const WELCOME_STALL_NOTICE_MS = 25_000;
+/**
+ * A boot wait with no deadline still unanswered after this long is reported
+ * once in the console, naming what it waits for. It decides nothing.
+ */
+export const BOOT_WAIT_NOTICE_MS = 5_000;
+
+/** The console line for a boot wait that passed BOOT_WAIT_NOTICE_MS. */
+export function bootWaitNotice(
+    step: string, waitingFor: string, waitedMs: number): string {
+  return `[nexus-boot] ${step}: still waiting for ${waitingFor} after ${
+      Math.round(waitedMs / 1000)} s`;
+}
 
 /**
  * Milliseconds a dismissal must still wait. `buildTimeShownAt` is when the

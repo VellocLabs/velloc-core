@@ -8,6 +8,7 @@ import {test} from 'node:test';
 
 import {
   BUILD_TIME_MIN_VISIBLE_MS,
+  bootWaitNotice,
   guestHasAnswered,
   shellRefusalIsFinal,
   welcomeDismissDelayMs,
@@ -45,4 +46,10 @@ test('the guest has answered from the stage after the handshake ack', () => {
   for (const stage of ['linking', 'loading', 'rendering', 'finalizing']) {
     assert.equal(guestHasAnswered(stage), true, stage);
   }
+});
+
+test('a boot wait notice names the step, what it waits for and for how long', () => {
+  assert.equal(
+      bootWaitNotice('bridge bootstrap', 'the ports', 5_200),
+      '[nexus-boot] bridge bootstrap: still waiting for the ports after 5 s');
 });

@@ -10,7 +10,7 @@ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 
 import type {LoadingStage} from './nexus_welcome.js';
 import {startHostThemeSync} from './nexus_host_theme.js';
-import {panelId} from './nexus_panel_id.js';
+import {BOOT_WAIT_NOTICE_MS, bootWaitNotice, panelId} from './nexus_panel_id.js';
 import {invalidateShellClient} from './nexus_shell_client.js';
 
 // Reports host-side handshake progress to the boot-welcome overlay's footer.
@@ -166,7 +166,15 @@ function waitForBootstrapAndForward(
       reject(new Error('nexus-bridge-bootstrap aborted'));
       return;
     }
+    // Reports the wait once; it goes on until the message or an abort.
+    const notice = setTimeout(() => {
+      console.warn(bootWaitNotice(
+          'bridge bootstrap',
+          'the nexus-bridge-bootstrap message and its ports',
+          BOOT_WAIT_NOTICE_MS));
+    }, BOOT_WAIT_NOTICE_MS);
     const cleanup = () => {
+      clearTimeout(notice);
       window.removeEventListener('message', onMessage);
       signal?.removeEventListener('abort', onAbort);
     };

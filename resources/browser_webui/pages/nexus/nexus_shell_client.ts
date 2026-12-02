@@ -11,7 +11,12 @@
 
 import {connectPanelRuntime, type RuntimeClientHandle} from
     './nexus_runtime_client.js';
-import {panelId, shellRefusalIsFinal} from './nexus_panel_id.js';
+import {
+  BOOT_WAIT_NOTICE_MS,
+  bootWaitNotice,
+  panelId,
+  shellRefusalIsFinal,
+} from './nexus_panel_id.js';
 
 export type UiEventHandler = () => void;
 
@@ -118,10 +123,18 @@ function resolveNexusWebview(): WebviewElement|null {
 // its window appear with no event this page can listen for, so it looks again
 // every WEBVIEW_POLL_INTERVAL_MS; no clock ends the wait.
 async function waitForWebviewReady(): Promise<WebviewElement> {
+  const since = performance.now();
+  let reported = false;
   for (;;) {
     const webview = resolveNexusWebview();
     if (webview?.contentWindow) {
       return webview;
+    }
+    const waited = performance.now() - since;
+    if (!reported && waited >= BOOT_WAIT_NOTICE_MS) {
+      reported = true;
+      console.warn(bootWaitNotice(
+          'shell client', 'the content window of the guest webview', waited));
     }
     await new Promise(
         resolve => window.setTimeout(resolve, WEBVIEW_POLL_INTERVAL_MS));

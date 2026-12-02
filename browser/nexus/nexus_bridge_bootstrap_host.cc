@@ -163,10 +163,10 @@ void NexusBridgeBootstrapHost::PostBootstrap() {
     return;
   }
 
+  const GURL& document_url = render_frame_host->GetLastCommittedURL();
   NEXUS_RELEASE_E2E_TRACE()
       << "[BootstrapHost] bootstrap from "
-      << render_frame_host->GetLastCommittedURL().GetWithEmptyPath()
-      << render_frame_host->GetLastCommittedURL().path()
+      << url::Origin::Create(document_url).Serialize() << document_url.path()
       << " new_page_bridge=" << !page_bridge_
       << " new_worker_bridge=" << !worker_bridge_;
   if (!page_bridge_) {

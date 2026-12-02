@@ -29,6 +29,9 @@ struct PriorityTraceProcess {
 
   // "runtime", "guest", "shell" or the child's executable name.
   std::string role;
+  // Renderers only: how many frames and SharedWorkers it hosts.
+  std::optional<int> frames;
+  std::optional<int> shared_workers;
   base::ProcessId pid = base::kNullProcessId;
   // The priority content last set on a renderer; renderers only.
   std::optional<base::Process::Priority> voted;

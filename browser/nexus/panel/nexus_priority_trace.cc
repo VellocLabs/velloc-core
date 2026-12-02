@@ -72,7 +72,11 @@ std::string FormatPriorityTrace(
   for (const PriorityTraceProcess& proc : procs) {
     base::StrAppend(
         &line,
-        {" ", proc.role, "=", base::NumberToString(proc.pid), "/voted:",
+        {" ", proc.role, "=", base::NumberToString(proc.pid), "/frames:",
+         proc.frames ? base::NumberToString(*proc.frames) : "-", "/workers:",
+         proc.shared_workers ? base::NumberToString(*proc.shared_workers)
+                             : "-",
+         "/voted:",
          proc.voted ? PriorityText(*proc.voted) : "-", "/class:",
          proc.os_class ? OsClassText(*proc.os_class) : "-", "/eco:",
          proc.eco_qos ? (*proc.eco_qos ? "on" : "off") : "-", "/cpu:",

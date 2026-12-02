@@ -28,7 +28,9 @@
 #include "content/public/browser/browser_child_process_host_iterator.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/child_process_data.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/shared_worker_service.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/storage_partition_config.h"
@@ -57,6 +59,48 @@ struct Found {
   std::string role;
   base::Process process;
   std::optional<base::Process::Priority> voted;
+  std::optional<int> frames;
+  std::optional<int> shared_workers;
+};
+
+// Tracks which renderer each SharedWorker of an observed partition runs in.
+class WorkerProcesses : public content::SharedWorkerService::Observer {
+ public:
+  void Observe(content::SharedWorkerService* service) {
+    if (!observed_.insert(service).second) {
+      return;
+    }
+    service->AddObserver(this);
+    service->EnumerateSharedWorkers(this);
+  }
+
+  int CountIn(content::ChildProcessId process_id) const {
+    int count = 0;
+    for (const auto& [token, id] : workers_) {
+      count += id == process_id;
+    }
+    return count;
+  }
+
+  // content::SharedWorkerService::Observer:
+  void OnWorkerCreated(const blink::SharedWorkerToken& token,
+                       content::ChildProcessId worker_process_id,
+                       const url::Origin& security_origin,
+                       const base::UnguessableToken& dev_tools_token) override {
+    workers_[token] = worker_process_id;
+  }
+  void OnBeforeWorkerDestroyed(const blink::SharedWorkerToken& token) override {
+    workers_.erase(token);
+  }
+  void OnClientAdded(const blink::SharedWorkerToken& token,
+                     content::GlobalRenderFrameHostId frame_id) override {}
+  void OnClientRemoved(const blink::SharedWorkerToken& token,
+                       content::GlobalRenderFrameHostId frame_id) override {}
+
+ private:
+  // Addresses only: never dereferenced after Observe().
+  std::set<const void*> observed_;
+  std::map<blink::SharedWorkerToken, content::ChildProcessId> workers_;
 };
 
 bool IsRuntimeGroupProcess(content::RenderProcessHost* host) {
@@ -107,6 +151,8 @@ void ReadAndLog(base::TimeDelta uptime, std::vector<Found> found) {
     PriorityTraceProcess proc;
     proc.role = item.role;
     proc.voted = item.voted;
+    proc.frames = item.frames;
+    proc.shared_workers = item.shared_workers;
     ReadOsState(item.process, proc);
     if (item.role == kShellRole && proc.pid != base::kNullProcessId) {
       pending.push_back(proc.pid);
@@ -164,15 +210,19 @@ class PriorityTraceSampler {
               kNexusPartitionName) {
         continue;
       }
+      workers_.Observe(host->GetStoragePartition()->GetSharedWorkerService());
+      int frames = 0;
+      host->ForEachRenderFrameHost(
+          [&frames](content::RenderFrameHost*) { ++frames; });
       found.push_back({IsRuntimeGroupProcess(host) ? "runtime" : "guest",
-                       host->GetProcess().Duplicate(), host->GetPriority()});
+                       host->GetProcess().Duplicate(), host->GetPriority(),
+                       frames, workers_.CountIn(host->GetID())});
     }
     for (content::BrowserChildProcessHostIterator it(
              content::PROCESS_TYPE_UTILITY);
          !it.Done(); ++it) {
       if (it.GetData().name == kShellServiceName && it.GetProcess().IsValid()) {
-        found.push_back(
-            {kShellRole, it.GetProcess().Duplicate(), std::nullopt});
+        found.push_back({kShellRole, it.GetProcess().Duplicate()});
       }
     }
     base::ThreadPool::PostTask(
@@ -185,6 +235,8 @@ class PriorityTraceSampler {
 
   const base::TimeTicks started_;
   base::RepeatingTimer timer_;
+  // Never removed: the sampler lives until process exit.
+  WorkerProcesses workers_;
 };
 
 }  // namespace

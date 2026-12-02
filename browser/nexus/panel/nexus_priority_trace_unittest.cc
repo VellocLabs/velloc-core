@@ -31,6 +31,8 @@ TEST(NexusPriorityTraceTest, FormatsEveryField) {
   PriorityTraceProcess runtime;
   runtime.role = "runtime";
   runtime.pid = 42;
+  runtime.frames = 0;
+  runtime.shared_workers = 1;
   runtime.voted = base::Process::Priority::kBestEffort;
 #if BUILDFLAG(IS_WIN)
   runtime.os_class = IDLE_PRIORITY_CLASS;
@@ -47,10 +49,12 @@ TEST(NexusPriorityTraceTest, FormatsEveryField) {
 #if BUILDFLAG(IS_WIN)
   EXPECT_EQ(line,
             "[PriorityTrace] t=12.3s "
-            "runtime=42/voted:best-effort/class:idle/eco:on/cpu:1.25s "
-            "bash.exe=7/voted:-/class:-/eco:-/cpu:-");
+            "runtime=42/frames:0/workers:1/voted:best-effort/class:idle/"
+            "eco:on/cpu:1.25s "
+            "bash.exe=7/frames:-/workers:-/voted:-/class:-/eco:-/cpu:-");
 #else
-  EXPECT_NE(line.find("runtime=42/voted:best-effort"), std::string::npos);
+  EXPECT_NE(line.find("runtime=42/frames:0/workers:1/voted:best-effort"),
+            std::string::npos);
 #endif
 }
 

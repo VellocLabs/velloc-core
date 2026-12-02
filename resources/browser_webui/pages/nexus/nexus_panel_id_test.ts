@@ -8,6 +8,7 @@ import {test} from 'node:test';
 
 import {
   BUILD_TIME_MIN_VISIBLE_MS,
+  guestHasAnswered,
   shellRefusalIsFinal,
   welcomeDismissDelayMs,
 } from './nexus_panel_id.ts';
@@ -35,5 +36,13 @@ test('a refusal that ends the panel\'s signals for this load is final', () => {
 test('a replaced panel, a runtime shutting down and an unknown code are not final', () => {
   for (const code of ['replaced', 'shutting_down', 'something_new', '']) {
     assert.equal(shellRefusalIsFinal(code), false, code);
+  }
+});
+
+test('the guest has answered from the stage after the handshake ack', () => {
+  assert.equal(guestHasAnswered('starting'), false);
+  assert.equal(guestHasAnswered('connecting'), false);
+  for (const stage of ['linking', 'loading', 'rendering', 'finalizing']) {
+    assert.equal(guestHasAnswered(stage), true, stage);
   }
 });

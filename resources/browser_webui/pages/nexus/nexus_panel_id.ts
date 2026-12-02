@@ -24,8 +24,8 @@ export function panelId(): string {
  * build time it shows stays readable first (P-6). No clock closes it: after
  * WELCOME_STALL_NOTICE_MS with no sign of progress it offers a reload and
  * goes on waiting. A runtime that refuses the panel for good closes it, since
- * the signal can no longer come. Pure, so the rules are testable without a
- * browser.
+ * the signal cannot come on that load. Pure, so the rules are testable without
+ * a browser.
  */
 
 export const BUILD_TIME_MIN_VISIBLE_MS = 2_000;
@@ -54,4 +54,13 @@ export function welcomeDismissDelayMs(
 export function shellRefusalIsFinal(code: string): boolean {
   return code === 'protocol_too_old' || code === 'protocol_too_new' ||
       code === 'unauthorized' || code === 'runtime_unavailable';
+}
+
+/**
+ * Whether a handshake stage means the guest has answered. Before that the
+ * handshake's own deadline reports a guest that did not load, so the welcome
+ * does not offer a reload of its own.
+ */
+export function guestHasAnswered(stage: string): boolean {
+  return stage !== 'starting' && stage !== 'connecting';
 }

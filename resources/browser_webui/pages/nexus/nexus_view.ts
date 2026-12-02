@@ -24,6 +24,7 @@ import {isNexusFirstRun} from './nexus_shared.js';
 import {LOADING_STAGE_ORDER, type LoadingStage} from './nexus_welcome.js';
 import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
 import {
+  guestHasAnswered,
   WELCOME_STALL_NOTICE_MS,
   welcomeDismissDelayMs,
 } from './nexus_panel_id.js';
@@ -194,7 +195,6 @@ export class NexusViewElement extends CrLitElement {
     this.mainContentsEl_ =
         this.shadowRoot?.querySelector('main-contents-view') ?? null;
     this.applyMainContentsLayout_();
-    this.noteBootProgress_();
     if (this.firstRun_ && !this.bootWelcomeDismissed_) {
       this.firstRunNoteTimer_ = setTimeout(() => {
         this.firstRunNoteTimer_ = null;
@@ -324,7 +324,11 @@ export class NexusViewElement extends CrLitElement {
   // Host-handshake stage source (bootstrapNexusGuest's onStatus callback):
   // starting → connecting → linking → loading.
   private onLoadingStage_(stage: LoadingStage) {
-    this.noteBootProgress_();
+    // Until the guest answers, the handshake's own deadline reports a guest
+    // that did not load; the wait for a reload offer starts with the answer.
+    if (guestHasAnswered(stage)) {
+      this.noteBootProgress_();
+    }
     this.advanceLoadingStage_(stage);
   }
 

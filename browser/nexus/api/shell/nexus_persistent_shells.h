@@ -21,6 +21,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/time/time.h"
 #include "custom_browser/browser/nexus/mojom/nexus_shell.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -74,6 +75,16 @@ class NexusPersistentShells {
     bool timed_out = false;
     std::optional<double> ended_ms;
     std::optional<double> duration_ms;
+
+    // Host timing of the start, monotonic, in ms after the spawn request
+    // (`requested_at`): the service's spawn reply, the process launch as the
+    // service reports it, the first output byte, the exit. Each is unset
+    // until seen; a launch that failed is never seen.
+    base::TimeTicks requested_at;
+    std::optional<double> replied_after_ms;
+    std::optional<double> launched_after_ms;
+    std::optional<double> first_output_after_ms;
+    std::optional<double> exited_after_ms;
   };
 
   struct StartResult {
@@ -97,6 +108,16 @@ class NexusPersistentShells {
   // flight. Past it the rest is dropped until that append lands, and the
   // log says how many bytes are missing.
   static constexpr size_t kMaxPendingLogBytes = 8 * 1024 * 1024;
+
+  // A spawn reply or a launch at least this long after the request is slow.
+  static constexpr base::TimeDelta kSlowStage = base::Seconds(5);
+  // First output at least this long after the request is slow.
+  static constexpr base::TimeDelta kSlowFirstOutput = base::Seconds(30);
+
+  // The trace line naming `record`'s timing when a stage known so far is
+  // slow, else nothing. Holds the id and the log's file name, not the
+  // command.
+  static std::optional<std::string> SlowTimingLine(const Record& record);
 
   NexusPersistentShells(StreamSpawnFunction spawn,
                         KeepAliveFunction keep_alive);
@@ -140,6 +161,10 @@ class NexusPersistentShells {
   void FlushLog(const std::string& id);
   void OnLogFlushed(const std::string& id);
   void OnChildExit(const std::string& id, const mojom::ShellExitInfo& exit);
+  void OnChildLaunched(const std::string& id);
+  void OnChildFirstOutput(const std::string& id);
+  // Writes `record`'s timing line when `slow` (the stage just seen).
+  static void TraceIfSlow(const Record& record, bool slow);
   bool EvictOneExited();
 
   StreamSpawnFunction spawn_;

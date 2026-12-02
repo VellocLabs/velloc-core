@@ -456,9 +456,15 @@ TEST(NexusShellServiceImplTest, KillTerminatesRunningBackgroundShellPromptly) {
 // The exit then arrives through the client as killed.
 class RecordingStreamClient : public mojom::NexusStreamingProcessClient {
  public:
+  void OnLaunched() override { ++launched; }
   void OnStdout(const std::vector<uint8_t>& data) override {
+    if (stdout_text.empty()) {
+      launched_before_output = launched == 1;
+    }
     stdout_text.append(data.begin(), data.end());
   }
+  int launched = 0;
+  bool launched_before_output = false;
   void OnStderr(const std::vector<uint8_t>& data) override {}
   void OnExit(mojom::ShellExitInfoPtr exit) override {
     exited = std::move(exit);
@@ -521,6 +527,9 @@ TEST(NexusShellServiceImplTest, StreamSpawnKillEndsALongRunningChild) {
   }
   ASSERT_NE(client.stdout_text.find("nexus-stream-start"), std::string::npos);
   ASSERT_FALSE(client.exited);
+  // The launch is reported once, ahead of the first output.
+  EXPECT_EQ(client.launched, 1);
+  EXPECT_TRUE(client.launched_before_output);
 
   const base::TimeTicks kill_at = base::TimeTicks::Now();
   base::RunLoop exit_loop;

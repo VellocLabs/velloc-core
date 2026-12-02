@@ -122,6 +122,7 @@ class NexusShellBridgeAdapter::StreamingChild
   bool exited() const { return exited_; }
 
   // mojom::NexusStreamingProcessClient:
+  void OnLaunched() override {}
   void OnStdout(const std::vector<uint8_t>& data) override {
     owner_->PushStreamOutputEvent(stream_id_, "stdout", data);
   }

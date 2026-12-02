@@ -327,6 +327,9 @@ void PtyChildProcess::OnLaunched(LaunchResult result) {
     return;
   }
   launched_ = true;
+  if (client_) {
+    client_->OnLaunched();
+  }
   console_ = result.console;
   job_ = std::move(result.job);
   process_ = std::move(result.process);

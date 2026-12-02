@@ -147,6 +147,7 @@ bool ProcessIsAlive(base::ProcessId pid) {
 
 class RecordingClient : public mojom::NexusStreamingProcessClient {
  public:
+  void OnLaunched() override {}
   void OnStdout(const std::vector<uint8_t>& data) override {
     stdout_bytes.append(data.begin(), data.end());
   }

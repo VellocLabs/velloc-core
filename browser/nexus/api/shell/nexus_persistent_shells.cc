@@ -18,6 +18,7 @@
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "custom_browser/browser/nexus/tools/process_tool/nexus_shell_service_launcher.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -32,6 +33,19 @@ double NowMs() {
 
 std::string KeepAliveToken(const std::string& id) {
   return "persist:" + id;
+}
+
+double MsSince(base::TimeTicks start) {
+  return (base::TimeTicks::Now() - start).InMillisecondsF();
+}
+
+bool AtLeast(const std::optional<double>& ms, base::TimeDelta threshold) {
+  return ms.has_value() && *ms >= threshold.InMillisecondsF();
+}
+
+std::string MsText(const std::optional<double>& ms) {
+  return ms.has_value() ? base::NumberToString(static_cast<int64_t>(*ms))
+                        : std::string("-");
 }
 
 // Runs on the log runner: one open-append-close per batch (the chunks that
@@ -111,12 +125,9 @@ class NexusPersistentShells::Child : public mojom::NexusStreamingProcessClient {
   bool exited() const { return exited_; }
 
   // mojom::NexusStreamingProcessClient:
-  void OnStdout(const std::vector<uint8_t>& data) override {
-    owner_->AppendToLog(id_, data);
-  }
-  void OnStderr(const std::vector<uint8_t>& data) override {
-    owner_->AppendToLog(id_, data);
-  }
+  void OnLaunched() override { owner_->OnChildLaunched(id_); }
+  void OnStdout(const std::vector<uint8_t>& data) override { OnOutput(data); }
+  void OnStderr(const std::vector<uint8_t>& data) override { OnOutput(data); }
   void OnExit(mojom::ShellExitInfoPtr exit) override {
     if (exited_) {
       return;
@@ -143,8 +154,17 @@ class NexusPersistentShells::Child : public mojom::NexusStreamingProcessClient {
 
   const raw_ptr<NexusPersistentShells> owner_;
   const std::string id_;
+  void OnOutput(const std::vector<uint8_t>& data) {
+    if (!output_seen_ && !data.empty()) {
+      output_seen_ = true;
+      owner_->OnChildFirstOutput(id_);
+    }
+    owner_->AppendToLog(id_, data);
+  }
+
   const base::FilePath log_path_;
   bool exited_ = false;
+  bool output_seen_ = false;
   mojo::Remote<mojom::NexusStreamingProcess> controller_;
   mojo::Receiver<mojom::NexusStreamingProcessClient> client_receiver_{this};
 };
@@ -226,6 +246,7 @@ void NexusPersistentShells::Start(mojom::ShellSpawnOptionsPtr options,
   record.command = std::move(display_command);
   record.log_path = log_path.AsUTF8Unsafe();
   record.started_ms = NowMs();
+  record.requested_at = base::TimeTicks::Now();
   records_[id] = std::move(record);
   order_.push_back(id);
   children_[id] = std::move(child);
@@ -262,6 +283,12 @@ void NexusPersistentShells::OnSpawned(
     }
     std::move(callback).Run(std::move(result));
     return;
+  }
+  auto record_it = records_.find(id);
+  if (record_it != records_.end()) {
+    Record& record = record_it->second;
+    record.replied_after_ms = MsSince(record.requested_at);
+    TraceIfSlow(record, AtLeast(record.replied_after_ms, kSlowStage));
   }
   result.ok = true;
   result.id = std::move(id);
@@ -345,6 +372,8 @@ void NexusPersistentShells::OnChildExit(const std::string& id,
     record.timed_out = exit.timed_out;
     record.ended_ms = NowMs();
     record.duration_ms = static_cast<double>(exit.duration_ms);
+    record.exited_after_ms = MsSince(record.requested_at);
+    TraceIfSlow(record, SlowTimingLine(record).has_value());
     keep_alive_.Run(KeepAliveToken(id), false);
   }
   // Called from inside the child's own method: delete it after this frame.
@@ -355,6 +384,57 @@ void NexusPersistentShells::OnChildExit(const std::string& id,
     base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
         FROM_HERE, std::move(gone));
   }
+}
+
+void NexusPersistentShells::OnChildLaunched(const std::string& id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = records_.find(id);
+  if (it == records_.end() || it->second.launched_after_ms.has_value()) {
+    return;
+  }
+  Record& record = it->second;
+  record.launched_after_ms = MsSince(record.requested_at);
+  TraceIfSlow(record, AtLeast(record.launched_after_ms, kSlowStage));
+}
+
+void NexusPersistentShells::OnChildFirstOutput(const std::string& id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = records_.find(id);
+  if (it == records_.end() || it->second.first_output_after_ms.has_value()) {
+    return;
+  }
+  Record& record = it->second;
+  record.first_output_after_ms = MsSince(record.requested_at);
+  TraceIfSlow(record, AtLeast(record.first_output_after_ms, kSlowFirstOutput));
+}
+
+// static
+void NexusPersistentShells::TraceIfSlow(const Record& record, bool slow) {
+  if (!slow) {
+    return;
+  }
+  if (std::optional<std::string> line = SlowTimingLine(record)) {
+    NEXUS_RELEASE_E2E_TRACE() << *line;
+  }
+}
+
+// static
+std::optional<std::string> NexusPersistentShells::SlowTimingLine(
+    const Record& record) {
+  if (!AtLeast(record.replied_after_ms, kSlowStage) &&
+      !AtLeast(record.launched_after_ms, kSlowStage) &&
+      !AtLeast(record.first_output_after_ms, kSlowFirstOutput)) {
+    return std::nullopt;
+  }
+  return "[PersistentShells] slow start id=" + record.id + " log=" +
+         base::FilePath::FromUTF8Unsafe(record.log_path)
+             .BaseName()
+             .AsUTF8Unsafe() +
+         " reply_ms=" + MsText(record.replied_after_ms) +
+         " launch_ms=" + MsText(record.launched_after_ms) +
+         " first_output_ms=" + MsText(record.first_output_after_ms) +
+         " exit_ms=" + MsText(record.exited_after_ms) +
+         " run_ms=" + MsText(record.duration_ms);
 }
 
 bool NexusPersistentShells::EvictOneExited() {

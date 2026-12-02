@@ -67,7 +67,35 @@ class NexusPersistentShellsTest : public testing::Test {
     }
     controller_receiver_.Bind(std::move(controller));
     client_.Bind(std::move(client));
+    if (defer_reply_) {
+      deferred_reply_ = std::move(reply);
+      return;
+    }
     std::move(reply).Run(true, std::nullopt, std::nullopt, std::nullopt);
+  }
+
+  // Starts a child whose spawn reply waits for `RunDeferredReply`.
+  void StartDeferred(const std::string& log_name,
+                     std::optional<NexusPersistentShells::StartResult>* out) {
+    defer_reply_ = true;
+    auto options = mojom::ShellSpawnOptions::New();
+    options->command = "bash";
+    options->args = {"-c", "sleep 7"};
+    shells_->Start(std::move(options), LogPath(log_name), "bash -c sleep 7",
+                   std::nullopt, /*close_stdin=*/false,
+                   base::BindOnce(
+                       [](std::optional<NexusPersistentShells::StartResult>* o,
+                          NexusPersistentShells::StartResult r) {
+                         *o = std::move(r);
+                       },
+                       out));
+    task_environment_.RunUntilIdle();
+  }
+
+  void RunDeferredReply() {
+    std::move(deferred_reply_)
+        .Run(true, std::nullopt, std::nullopt, std::nullopt);
+    task_environment_.RunUntilIdle();
   }
 
   NexusPersistentShells::StartResult Start(const std::string& log_name) {
@@ -102,11 +130,14 @@ class NexusPersistentShellsTest : public testing::Test {
     return std::vector<uint8_t>(text.begin(), text.end());
   }
 
-  base::test::TaskEnvironment task_environment_;
+  base::test::TaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   base::ScopedTempDir temp_dir_;
   std::unique_ptr<NexusPersistentShells> shells_;
   std::vector<std::pair<std::string, bool>> keep_alive_log_;
   bool reject_next_ = false;
+  bool defer_reply_ = false;
+  NexusPersistentShells::SpawnReply deferred_reply_;
   std::string last_command_;
   std::vector<std::string> last_args_;
   FakeController controller_;
@@ -263,6 +294,115 @@ TEST_F(NexusPersistentShellsTest, ALostServiceRecordsTheChildAsKilled) {
   ASSERT_EQ(listed.size(), 1u);
   EXPECT_FALSE(listed[0].running);
   EXPECT_TRUE(listed[0].killed);
+}
+
+TEST_F(NexusPersistentShellsTest, TheRecordTimesEachStageOfTheStart) {
+  std::optional<NexusPersistentShells::StartResult> started;
+  StartDeferred("timed.log", &started);
+  ASSERT_FALSE(started.has_value());
+  NexusPersistentShells::Record record = shells_->List()[0];
+  EXPECT_FALSE(record.replied_after_ms.has_value());
+  EXPECT_FALSE(record.first_output_after_ms.has_value());
+
+  task_environment_.FastForwardBy(base::Seconds(6));
+  RunDeferredReply();
+  ASSERT_TRUE(started.has_value() && started->ok);
+
+  task_environment_.FastForwardBy(base::Seconds(1));
+  client_->OnLaunched();
+  task_environment_.RunUntilIdle();
+  record = shells_->List()[0];
+  EXPECT_EQ(record.launched_after_ms, 7000);
+  EXPECT_FALSE(record.first_output_after_ms.has_value());
+
+  task_environment_.FastForwardBy(base::Seconds(1));
+  client_->OnStdout(Bytes("parked\n"));
+  task_environment_.RunUntilIdle();
+  task_environment_.FastForwardBy(base::Seconds(1));
+  client_->OnStdout(Bytes("resumed\n"));
+  client_->OnLaunched();
+  task_environment_.RunUntilIdle();
+
+  record = shells_->List()[0];
+  EXPECT_EQ(record.replied_after_ms, 6000);
+  EXPECT_EQ(record.first_output_after_ms, 8000);
+  EXPECT_EQ(record.launched_after_ms, 7000);
+  EXPECT_FALSE(record.exited_after_ms.has_value());
+  EXPECT_EQ(ReadLog("timed.log"), "parked\nresumed\n");
+
+  task_environment_.FastForwardBy(base::Seconds(2));
+  auto exit = mojom::ShellExitInfo::New();
+  exit->code = 0;
+  exit->duration_ms = 4000;
+  client_->OnExit(std::move(exit));
+  task_environment_.RunUntilIdle();
+
+  record = shells_->List()[0];
+  EXPECT_EQ(record.exited_after_ms, 11000);
+  EXPECT_EQ(record.launched_after_ms, 7000);
+  EXPECT_EQ(record.first_output_after_ms, 8000);
+}
+
+TEST_F(NexusPersistentShellsTest, EmptyOutputIsNotTheFirstOutput) {
+  ASSERT_TRUE(Start("quiet.log").ok);
+  task_environment_.FastForwardBy(base::Seconds(2));
+  client_->OnStdout({});
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(shells_->List()[0].first_output_after_ms.has_value());
+  task_environment_.FastForwardBy(base::Seconds(1));
+  client_->OnStderr(Bytes("x"));
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(shells_->List()[0].first_output_after_ms, 3000);
+}
+
+TEST_F(NexusPersistentShellsTest, AFailedLaunchHasNoLaunchTime) {
+  ASSERT_TRUE(Start("failed.log").ok);
+  task_environment_.FastForwardBy(base::Seconds(3));
+  auto exit = mojom::ShellExitInfo::New();
+  exit->killed = true;
+  exit->duration_ms = 0;
+  client_->OnExit(std::move(exit));
+  task_environment_.RunUntilIdle();
+  const NexusPersistentShells::Record record = shells_->List()[0];
+  EXPECT_EQ(record.exited_after_ms, 3000);
+  // A launch that failed is never reported as launched.
+  EXPECT_FALSE(record.launched_after_ms.has_value());
+  EXPECT_FALSE(record.first_output_after_ms.has_value());
+}
+
+TEST(NexusPersistentShellsTimingTest, TheSlowLineNamesEachStage) {
+  NexusPersistentShells::Record record;
+  record.id = "persist-1";
+  record.command = "bash -c 'echo token=secret'";
+  record.log_path = base::FilePath(FILE_PATH_LITERAL("tasks"))
+                        .AppendASCII("b1.output")
+                        .AsUTF8Unsafe();
+  record.replied_after_ms = 120;
+  record.first_output_after_ms = 29999;
+  EXPECT_FALSE(NexusPersistentShells::SlowTimingLine(record).has_value());
+
+  record.first_output_after_ms = 75000;
+  std::optional<std::string> line =
+      NexusPersistentShells::SlowTimingLine(record);
+  ASSERT_TRUE(line.has_value());
+  EXPECT_EQ(*line,
+            "[PersistentShells] slow start id=persist-1 log=b1.output "
+            "reply_ms=120 launch_ms=- first_output_ms=75000 exit_ms=- "
+            "run_ms=-");
+  EXPECT_EQ(line->find("secret"), std::string::npos);
+
+  record.first_output_after_ms = 900;
+  record.launched_after_ms = 5000;
+  record.exited_after_ms = 33000;
+  record.duration_ms = 28000;
+  line = NexusPersistentShells::SlowTimingLine(record);
+  ASSERT_TRUE(line.has_value());
+  EXPECT_NE(line->find("launch_ms=5000"), std::string::npos);
+  EXPECT_NE(line->find("exit_ms=33000 run_ms=28000"), std::string::npos);
+
+  record.launched_after_ms = 100;
+  record.replied_after_ms = 5000;
+  EXPECT_TRUE(NexusPersistentShells::SlowTimingLine(record).has_value());
 }
 
 }  // namespace

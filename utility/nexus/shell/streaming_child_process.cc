@@ -300,6 +300,9 @@ void StreamingChildProcess::OnLaunched(LaunchResult result) {
   }
 
   launched_ = true;
+  if (client_) {
+    client_->OnLaunched();
+  }
 
   // The reader pumps run on worker sequences but `OnReadChunk` touches
   // sequence-affine state (the WeakPtr + the `client_` Remote), so the

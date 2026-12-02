@@ -190,6 +190,10 @@ interface NexusStreamingProcess {
 // `StreamSpawn`); the utility process pushes output + lifecycle here.
 // All callbacks arrive on the browser binding sequence, in order.
 interface NexusStreamingProcessClient {
+  // The process launched; sent once, before any output. Never sent for a
+  // launch that failed (its exit comes alone, killed).
+  OnLaunched();
+
   // A chunk of stdout bytes as they arrive. Chunk boundaries are
   // ARBITRARY — not line- or JSON-RPC-frame-aligned. The consumer
   // reassembles frames itself (the runtime's stdio MCP transport splits

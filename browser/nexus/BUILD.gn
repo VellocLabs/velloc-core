@@ -1534,6 +1534,7 @@ source_set("unit_tests") {
     "panel/nexus_app_page_frame_guard_unittest.cc",
     "panel/nexus_background_panel_host_unittest.cc",
     "panel/nexus_guest_priority_voter_unittest.cc",
+    "panel/nexus_worker_process_priority_unittest.cc",
     "panel/nexus_parked_page_workers_unittest.cc",
     # A guard on upstream behaviour: a held Web Lock is a CannotFreezeReason
     # for every FreezingType — what the guest's runtime keep-alive relies on.
@@ -1614,7 +1615,8 @@ source_set("unit_tests") {
     # (panel/nexus_runtime_freeze_exemption_unittest.cc).
     "//components/performance_manager",
     # GraphTestHarness, mock graphs, DummyVoteObserver
-    # (panel/nexus_guest_priority_voter_unittest.cc).
+    # (panel/nexus_guest_priority_voter_unittest.cc,
+    # panel/nexus_worker_process_priority_unittest.cc).
     "//components/performance_manager/test_support",
     "//components/prefs",
     "//components/prefs:test_support",

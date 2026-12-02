@@ -115,6 +115,8 @@ source_set("guest_priority") {
   sources = [
     "nexus_guest_priority_voter.cc",
     "nexus_guest_priority_voter.h",
+    "nexus_worker_process_priority.cc",
+    "nexus_worker_process_priority.h",
   ]
 
   public_deps = [
@@ -131,5 +133,6 @@ source_set("guest_priority") {
     ":priority_trace_sampler",
     "//components/guest_view/browser",
     "//content/public/browser",
+    "//content/public/common",
   ]
 }

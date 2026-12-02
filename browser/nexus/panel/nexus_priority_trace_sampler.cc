@@ -36,6 +36,7 @@
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/common/process_type.h"
 #include "custom_browser/browser/nexus/panel/nexus_priority_trace.h"
+#include "custom_browser/chromium_hooks/nexus_guest_groups.h"
 #include "custom_browser/chromium_hooks/hook_dispatcher.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -50,7 +51,6 @@ namespace {
 
 constexpr base::TimeDelta kSamplePeriod = base::Seconds(5);
 constexpr char16_t kShellServiceName[] = u"Nexus Shell Service";
-constexpr char kNexusPartitionName[] = "nexus";
 constexpr char kShellRole[] = "shell";
 constexpr size_t kMaxShellDescendants = 16;
 
@@ -207,7 +207,7 @@ class PriorityTraceSampler {
       content::RenderProcessHost* host = it.GetCurrentValue();
       if (!host->IsInitializedAndNotDead() ||
           host->GetStoragePartition()->GetConfig().partition_name() !=
-              kNexusPartitionName) {
+              custom_browser::kNexusGuestPartitionName) {
         continue;
       }
       workers_.Observe(host->GetStoragePartition()->GetSharedWorkerService());

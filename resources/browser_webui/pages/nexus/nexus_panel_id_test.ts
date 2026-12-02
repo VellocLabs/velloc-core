@@ -8,10 +8,9 @@ import {test} from 'node:test';
 
 import {
   BUILD_TIME_MIN_VISIBLE_MS,
-  RUNTIME_SILENT_FALLBACK_CAP_MS,
+  WELCOME_STALL_NOTICE_MS,
   welcomeDismissDelayMs,
-  welcomeFallbackDelayMs,
-  welcomeFallbackMayFire,
+  welcomeStallDelayMs,
 } from './nexus_panel_id.ts';
 
 test('a dismissal with no build time shown closes at once', () => {
@@ -28,23 +27,9 @@ test('a build time shown long enough before the dismissal adds no delay', () => 
   assert.equal(welcomeDismissDelayMs(1_000, 30_000), 0);
 });
 
-test('the fallback waits while the runtime has not answered', () => {
-  assert.equal(welcomeFallbackMayFire(false, 0, 25_000), false);
-  assert.equal(welcomeFallbackMayFire(false, 0, RUNTIME_SILENT_FALLBACK_CAP_MS - 1), false);
-});
-
-test('the fallback fires once the runtime answered, or at the cap', () => {
-  assert.equal(welcomeFallbackMayFire(true, 0, 25_000), true);
-  assert.equal(welcomeFallbackMayFire(false, 0, RUNTIME_SILENT_FALLBACK_CAP_MS), true);
-});
-
-test('a silent runtime\'s last fallback check lands on the cap', () => {
-  assert.equal(welcomeFallbackDelayMs(25_000, false, 0, 0), 25_000);
-  assert.equal(welcomeFallbackDelayMs(25_000, false, 0, 75_000),
-      RUNTIME_SILENT_FALLBACK_CAP_MS - 75_000);
-  assert.equal(welcomeFallbackDelayMs(25_000, false, 0, RUNTIME_SILENT_FALLBACK_CAP_MS + 1), 0);
-});
-
-test('once the runtime answered the fallback keeps its full window', () => {
-  assert.equal(welcomeFallbackDelayMs(25_000, true, 0, 89_000), 25_000);
+test('the reload offer comes a fixed time after the last sign of progress', () => {
+  assert.equal(welcomeStallDelayMs(0, 0), WELCOME_STALL_NOTICE_MS);
+  assert.equal(welcomeStallDelayMs(10_000, 15_000), WELCOME_STALL_NOTICE_MS - 5_000);
+  assert.equal(welcomeStallDelayMs(10_000, 10_000 + WELCOME_STALL_NOTICE_MS), 0);
+  assert.equal(welcomeStallDelayMs(0, 10 * WELCOME_STALL_NOTICE_MS), 0);
 });

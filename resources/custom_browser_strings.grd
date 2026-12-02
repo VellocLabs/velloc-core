@@ -720,6 +720,9 @@ This removes the stored provider, saved endpoint, and saved model selections.
       <message name="IDS_NEXUS_WELCOME_FIRST_RUN_PATIENCE" desc="Shown under the greeting on the startup splash screen of the agent panel when the first launch on this computer is still loading after about ten seconds. Reassures the user that the first start is slower. Keep it short and friendly." use_name_for_id="true">
         First-time setup may take a little while.
       </message>
+      <message name="IDS_NEXUS_WELCOME_STALLED" desc="Shown on the startup splash screen of the agent panel, above a 'Try again' button, when startup has made no progress for about half a minute. Tells the user it is slow and that they may keep waiting or try again. It must not suggest a cause. Keep it short and calm." use_name_for_id="true">
+        This is taking longer than usual. You can keep waiting or try again.
+      </message>
       <message name="IDS_SINGLE_WEB_ADDRESS_LABEL" desc="Accessible name of the read-only web address shown at the top of a single-page web window (a window that shows one web page and no tabs). Screen readers announce it before the address." use_name_for_id="true">
         Page address
       </message>

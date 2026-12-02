@@ -53,7 +53,6 @@ export type BootProgressHandler = (payload: BootProgressPayload) => void;
 
 type WebviewElement = HTMLElement&{contentWindow?: WindowProxy|null};
 
-const WEBVIEW_READY_TIMEOUT_MS = 30_000;
 const WEBVIEW_POLL_INTERVAL_MS = 200;
 
 const dismissHandlers = new Set<UiEventHandler>();
@@ -114,9 +113,11 @@ function resolveNexusWebview(): WebviewElement|null {
   return null;
 }
 
+// Resolves once the guest <webview> has a content window. The element and
+// its window appear with no event this page can listen for, so it looks again
+// every WEBVIEW_POLL_INTERVAL_MS; no clock ends the wait.
 async function waitForWebviewReady(): Promise<WebviewElement> {
-  const startTime = Date.now();
-  while (Date.now() - startTime < WEBVIEW_READY_TIMEOUT_MS) {
+  for (;;) {
     const webview = resolveNexusWebview();
     if (webview?.contentWindow) {
       return webview;
@@ -124,8 +125,6 @@ async function waitForWebviewReady(): Promise<WebviewElement> {
     await new Promise(
         resolve => window.setTimeout(resolve, WEBVIEW_POLL_INTERVAL_MS));
   }
-  throw new Error(
-      `nexus-shell: webview not ready after ${WEBVIEW_READY_TIMEOUT_MS}ms`);
 }
 
 /** Snapshot payload of `shell/<panelId>` — the panel's whole chrome state. */

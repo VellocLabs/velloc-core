@@ -5,6 +5,8 @@
 #ifndef CUSTOM_BROWSER_BROWSER_NEXUS_NEXUS_RELEASE_E2E_SWITCH_H_
 #define CUSTOM_BROWSER_BROWSER_NEXUS_NEXUS_RELEASE_E2E_SWITCH_H_
 
+#include "base/logging.h"
+
 namespace base {
 class CommandLine;
 }
@@ -26,6 +28,26 @@ bool IsReleaseBuild();
 // `kReleaseE2eSwitch`.
 bool IsReleaseE2eOpenFor(bool release_build,
                          const base::CommandLine& command_line);
+
+// The severity of a diagnostic line that must reach the log of an installed
+// release under e2e: ERROR on a release build whose `command_line` carries
+// `kReleaseE2eSwitch` (the release log drops INFO), INFO otherwise.
+logging::LogSeverity ReleaseE2eTraceSeverityFor(
+    bool release_build,
+    const base::CommandLine& command_line);
+
+// `ReleaseE2eTraceSeverityFor` for this binary and the current process's
+// command line. Browser process, any thread.
+logging::LogSeverity ReleaseE2eTraceSeverity();
+
+// Streams one line at `ReleaseE2eTraceSeverity()`; the operands are evaluated
+// only when that severity is logged.
+#define NEXUS_RELEASE_E2E_TRACE()                                          \
+  LAZY_STREAM(                                                             \
+      ::logging::LogMessage(__FILE__, __LINE__,                            \
+                            ::nexus::ReleaseE2eTraceSeverity())            \
+          .stream(),                                                       \
+      ::logging::ShouldCreateLogMessage(::nexus::ReleaseE2eTraceSeverity()))
 
 // Whether DevTools may attach to the top-chrome shell page:
 // `IsReleaseE2eOpenFor` for this binary and the current process's command

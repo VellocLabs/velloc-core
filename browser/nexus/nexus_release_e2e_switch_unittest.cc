@@ -35,6 +35,21 @@ TEST(NexusReleaseE2eSwitchTest, DebugBuildOpenWithoutTheSwitch) {
   EXPECT_TRUE(IsReleaseE2eOpenFor(/*release_build=*/false, command_line));
 }
 
+TEST(NexusReleaseE2eSwitchTest, TraceIsErrorOnlyOnReleaseWithTheSwitch) {
+  base::CommandLine with_switch(base::CommandLine::NO_PROGRAM);
+  with_switch.AppendSwitch(kReleaseE2eSwitch);
+  const base::CommandLine without_switch(base::CommandLine::NO_PROGRAM);
+  EXPECT_EQ(ReleaseE2eTraceSeverityFor(/*release_build=*/true, with_switch),
+            logging::LOGGING_ERROR);
+  EXPECT_EQ(ReleaseE2eTraceSeverityFor(/*release_build=*/true, without_switch),
+            logging::LOGGING_INFO);
+  EXPECT_EQ(ReleaseE2eTraceSeverityFor(/*release_build=*/false, with_switch),
+            logging::LOGGING_INFO);
+  EXPECT_EQ(
+      ReleaseE2eTraceSeverityFor(/*release_build=*/false, without_switch),
+      logging::LOGGING_INFO);
+}
+
 TEST(NexusReleaseE2eSwitchTest, CurrentProcessFollowsItsCommandLine) {
   base::test::ScopedCommandLine scoped_command_line;
   base::CommandLine* current = scoped_command_line.GetProcessCommandLine();

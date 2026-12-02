@@ -21,6 +21,19 @@ bool IsReleaseE2eOpenFor(bool release_build,
   return !release_build || command_line.HasSwitch(kReleaseE2eSwitch);
 }
 
+logging::LogSeverity ReleaseE2eTraceSeverityFor(
+    bool release_build,
+    const base::CommandLine& command_line) {
+  return release_build && command_line.HasSwitch(kReleaseE2eSwitch)
+             ? logging::LOGGING_ERROR
+             : logging::LOGGING_INFO;
+}
+
+logging::LogSeverity ReleaseE2eTraceSeverity() {
+  return ReleaseE2eTraceSeverityFor(IsReleaseBuild(),
+                                    *base::CommandLine::ForCurrentProcess());
+}
+
 bool IsTopChromeInspectable() {
   return IsReleaseE2eOpenFor(IsReleaseBuild(),
                              *base::CommandLine::ForCurrentProcess());

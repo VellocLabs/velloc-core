@@ -1,3 +1,4 @@
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "custom_browser/browser/nexus/tools/browser_tool/browser_tool.h"
 
 #include <optional>
@@ -704,6 +705,10 @@ base::DictValue BrowserTool::BuildObservationDict(
         auto doc_it = registry_document_by_tab_.find(tab_id_for_registry);
         if (doc_it != registry_document_by_tab_.end() &&
             doc_it->second != document_id) {
+          NEXUS_RELEASE_E2E_TRACE()
+              << "[BrowserTool] registry cleared for a new document session="
+              << GetSessionKey() << " tab=" << tab_id_for_registry
+              << " registry_size=" << node_registry_.size();
           node_registry_.ClearTab(tab_id_for_registry);
         }
         registry_document_by_tab_[tab_id_for_registry] = document_id;
@@ -795,6 +800,11 @@ const NodeRegistry::Entry* BrowserTool::LookupNode(
       ? node_registry_.FindIn(node_id, *tab_id)
       : node_registry_.Find(node_id);
   if (!entry) {
+    NEXUS_RELEASE_E2E_TRACE()
+        << "[BrowserTool] index miss session=" << GetSessionKey()
+        << " tool=" << tool_name << " index=" << node_id
+        << " registry_size=" << node_registry_.size()
+        << " documents=" << registry_document_by_tab_.size();
     {
       base::DictValue reject_params;
       reject_params.Set("tool", tool_name);

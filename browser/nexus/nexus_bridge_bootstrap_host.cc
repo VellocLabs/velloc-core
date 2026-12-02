@@ -23,6 +23,7 @@
 #include "custom_browser/browser/nexus/nexus_host_manifest.h"
 #include "custom_browser/common/product_version.h"
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "net/base/network_interfaces.h"
 #include "url/origin.h"
 
@@ -162,6 +163,12 @@ void NexusBridgeBootstrapHost::PostBootstrap() {
     return;
   }
 
+  const GURL& document_url = render_frame_host->GetLastCommittedURL();
+  NEXUS_RELEASE_E2E_TRACE()
+      << "[BootstrapHost] bootstrap from "
+      << url::Origin::Create(document_url).Serialize() << document_url.path()
+      << " new_page_bridge=" << !page_bridge_
+      << " new_worker_bridge=" << !worker_bridge_;
   if (!page_bridge_) {
     page_bridge_ = std::make_unique<NexusBridgePortService>(profile_);
   }

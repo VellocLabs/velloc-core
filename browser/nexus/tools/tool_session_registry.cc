@@ -10,6 +10,7 @@
 #include "custom_browser/browser/nexus/api/exec/exec_api.gen.h"
 #include "custom_browser/browser/nexus/api/files/files_api.gen.h"
 #include "custom_browser/browser/nexus/nexus_bridge_capability_handler.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "custom_browser/browser/nexus/tools/nexus_tool_signature.h"
 
 namespace nexus {
@@ -55,9 +56,13 @@ struct DoneHolder {
 }  // namespace
 
 ToolSessionRegistry::ToolSessionRegistry(Profile* profile)
-    : profile_(profile) {}
+    : profile_(profile) {
+  NEXUS_RELEASE_E2E_TRACE() << "[ToolSessionRegistry] created";
+}
 
 ToolSessionRegistry::~ToolSessionRegistry() {
+  NEXUS_RELEASE_E2E_TRACE() << "[ToolSessionRegistry] destroyed sessions="
+                            << sessions_.size();
   // The connection is going away (webview reload, panel close): give every
   // live session a final chance to stop its actor tasks before the map is
   // cleared and each ToolSession (and its tagged tabs) is destroyed.
@@ -74,6 +79,9 @@ ToolSession& ToolSessionRegistry::GetOrCreateSession(
   if (it != sessions_.end()) {
     return *it->second;
   }
+  NEXUS_RELEASE_E2E_TRACE()
+      << "[ToolSessionRegistry] new tool session session=" << session_key
+      << " sessions=" << sessions_.size();
   auto session = std::make_unique<ToolSession>(profile_, session_key);
   ToolSession* raw = session.get();
   sessions_.emplace(session_key, std::move(session));

@@ -29,6 +29,7 @@
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "custom_browser/browser/nexus/tools/browser_tool/browser_tool_internal.h"
 #include "custom_browser/browser/nexus/tools/tool_session.h"
 #include "services/media_session/public/cpp/media_metadata.h"
@@ -71,7 +72,8 @@ BrowserTool::~BrowserTool() {
 }
 
 void BrowserTool::OnStop(OnStopReason reason) {
-  LOG(INFO) << "[BrowserTool] OnStop session=" << GetSessionKey()
+  NEXUS_RELEASE_E2E_TRACE()
+      << "[BrowserTool] OnStop session=" << GetSessionKey()
             << " reason=" << OnStopReasonToString(reason)
             << " has_task=" << task_id_.has_value()
             << " registry_size=" << node_registry_.size();

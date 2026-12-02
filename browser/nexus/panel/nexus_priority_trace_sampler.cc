@@ -20,7 +20,6 @@
 #include "base/process/process.h"
 #include "base/process/process_iterator.h"
 #include "base/process/process_metrics.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
@@ -48,7 +47,7 @@ namespace nexus {
 namespace {
 
 constexpr base::TimeDelta kSamplePeriod = base::Seconds(5);
-constexpr char kShellServiceName[] = "Nexus Shell Service";
+constexpr char16_t kShellServiceName[] = u"Nexus Shell Service";
 constexpr char kNexusPartitionName[] = "nexus";
 constexpr char kShellRole[] = "shell";
 constexpr size_t kMaxShellDescendants = 16;
@@ -168,11 +167,10 @@ class PriorityTraceSampler {
       found.push_back({IsRuntimeGroupProcess(host) ? "runtime" : "guest",
                        host->GetProcess().Duplicate(), host->GetPriority()});
     }
-    const std::u16string shell_name = base::ASCIIToUTF16(kShellServiceName);
     for (content::BrowserChildProcessHostIterator it(
              content::PROCESS_TYPE_UTILITY);
          !it.Done(); ++it) {
-      if (it.GetData().name == shell_name && it.GetProcess().IsValid()) {
+      if (it.GetData().name == kShellServiceName && it.GetProcess().IsValid()) {
         found.push_back(
             {kShellRole, it.GetProcess().Duplicate(), std::nullopt});
       }

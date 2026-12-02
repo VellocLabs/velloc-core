@@ -1414,6 +1414,7 @@ source_set("unit_tests_lite") {
     "nexus_installer_channel_unittest.cc",
     "api/app_info/nexus_memory_purge_gate_unittest.cc",
     "nexus_release_e2e_switch_unittest.cc",
+    "panel/nexus_priority_trace_unittest.cc",
     "nexus_secret_crypt_unittest.cc",
     "permissions/nexus_permission_manager_unittest.cc",
     "remote_access/nexus_remote_access_clients_unittest.cc",
@@ -1435,6 +1436,7 @@ source_set("unit_tests_lite") {
     ":installer_channel",
     ":memory_purge_gate",
     ":release_e2e_switch",
+    "//custom_browser/browser/nexus/panel:priority_trace",
 
     # nexus_fs_watcher_unittest.cc — the fs.watch core (//base only).
     ":fs",

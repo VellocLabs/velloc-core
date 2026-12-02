@@ -20,6 +20,7 @@
 #include "custom_browser/browser/nexus/panel/nexus_app_page_frame_guard.h"
 #include "custom_browser/browser/nexus/panel/nexus_background_panel_host.h"
 #include "custom_browser/browser/nexus/panel/nexus_panel_guest.h"
+#include "custom_browser/browser/nexus/panel/nexus_priority_trace_sampler.h"
 
 namespace nexus {
 
@@ -213,6 +214,7 @@ void InstallNexusGuestPriorityVoter() {
 
 void NexusGuestPriorityLifecycleHook::PreMainMessageLoopRun() {
   InstallNexusGuestPriorityVoter();
+  StartNexusPriorityTrace();
 }
 
 }  // namespace nexus

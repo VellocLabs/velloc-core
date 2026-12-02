@@ -75,6 +75,37 @@ source_set("app_page_frame_guard") {
   ]
 }
 
+# The priority sample line of the release e2e switch: switch check and
+# formatting only (//base), so the lite unit binary tests it. Docs: P-2.
+source_set("priority_trace") {
+  sources = [
+    "nexus_priority_trace.cc",
+    "nexus_priority_trace.h",
+  ]
+
+  deps = [
+    "//base",
+    "//custom_browser/browser/nexus:release_e2e_switch",
+  ]
+}
+
+# Samples the "nexus" renderers, the shell service and its descendants every
+# few seconds while the release e2e switch is set. Docs: P-2.
+source_set("priority_trace_sampler") {
+  sources = [
+    "nexus_priority_trace_sampler.cc",
+    "nexus_priority_trace_sampler.h",
+  ]
+
+  deps = [
+    ":priority_trace",
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+    "//custom_browser/chromium_hooks:hook_core",
+  ]
+}
+
 # Performance-manager voter that keeps the Nexus guest's renderers at
 # foreground priority while it is hidden or parked. Docs: P-2
 # ("Runtime priority").
@@ -95,6 +126,7 @@ source_set("guest_priority") {
     ":app_page_frame_guard",
     ":background_panel_host",
     ":panel_guest",
+    ":priority_trace_sampler",
     "//components/guest_view/browser",
     "//content/public/browser",
   ]

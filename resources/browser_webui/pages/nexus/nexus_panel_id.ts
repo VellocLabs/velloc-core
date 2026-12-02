@@ -76,3 +76,13 @@ export function shellRefusalIsFinal(code: string): boolean {
 export function guestHasAnswered(stage: string): boolean {
   return stage !== 'starting' && stage !== 'connecting';
 }
+
+/**
+ * Whether a stage the guest reports is boot progress. The worker repeats its
+ * current stage on a clock, whether or not the boot moves, so a repeat is not
+ * progress: only a stage other than the last one reported is.
+ */
+export function guestStageIsProgress(
+    lastReported: string|null, stage: string): boolean {
+  return stage !== lastReported;
+}

@@ -26,6 +26,7 @@ import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
 import {
   bootWaitNotice,
   guestHasAnswered,
+  guestStageIsProgress,
   WELCOME_STALL_NOTICE_MS,
   welcomeDismissDelayMs,
 } from './nexus_panel_id.js';
@@ -165,6 +166,8 @@ export class NexusViewElement extends CrLitElement {
   // WELCOME_STALL_NOTICE_MS: it then offers a reload. It closes nothing.
   private welcomeStallTimer_: number|null = null;
   private welcomeStalled_ = false;
+  // The last stage the guest reported, to tell a new stage from a repeat.
+  private lastGuestStage_: string|null = null;
   // When the build time first reached the open welcome; a dismissal holds
   // until it has been on screen for BUILD_TIME_MIN_VISIBLE_MS.
   private buildTimeShownAt_: number|null = null;
@@ -339,11 +342,12 @@ export class NexusViewElement extends CrLitElement {
   // free-form string on the wire so a newer guest can add stages without
   // breaking us; an unknown value is ignored by advanceLoadingStage_.
   private onBootProgress_(payload: BootProgressPayload) {
-    // EVERY progress signal counts, not only forward advances: the worker
-    // re-broadcasts its current stage every few seconds during phases with no
-    // stage boundary of their own (MCP connect, transcript hydration, engine
-    // build), so a slow build that is still progressing shows no reload offer.
-    this.noteBootProgress_();
+    // A repeated stage is the worker's keepalive, sent on a clock whether or
+    // not the boot moves, so only a new stage takes the reload offer back.
+    if (guestStageIsProgress(this.lastGuestStage_, payload.stage)) {
+      this.lastGuestStage_ = payload.stage;
+      this.noteBootProgress_();
+    }
     this.advanceLoadingStage_(payload.stage as LoadingStage);
   }
 
@@ -361,9 +365,8 @@ export class NexusViewElement extends CrLitElement {
     }
     this.loadingStage_ = stage;
     this.requestUpdate();
-    // NB: progress is noted in the two signal entry points (onLoadingStage_ /
-    // onBootProgress_) so EVERY signal counts, the worker's same-stage
-    // keepalives included, not just forward advances.
+    // Progress is noted in the two signal entry points (onLoadingStage_ /
+    // onBootProgress_), so a stage this footer does not know still counts.
   }
 
   override disconnectedCallback(): void {

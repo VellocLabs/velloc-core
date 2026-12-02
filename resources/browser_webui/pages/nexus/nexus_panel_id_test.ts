@@ -10,6 +10,7 @@ import {
   BUILD_TIME_MIN_VISIBLE_MS,
   bootWaitNotice,
   guestHasAnswered,
+  guestStageIsProgress,
   shellRefusalIsFinal,
   welcomeDismissDelayMs,
 } from './nexus_panel_id.ts';
@@ -52,4 +53,11 @@ test('a boot wait notice names the step, what it waits for and for how long', ()
   assert.equal(
       bootWaitNotice('bridge bootstrap', 'the ports', 5_200),
       '[nexus-boot] bridge bootstrap: still waiting for the ports after 5 s');
+});
+
+test('a repeated guest stage is not boot progress; a new one is', () => {
+  assert.equal(guestStageIsProgress(null, 'rendering'), true);
+  assert.equal(guestStageIsProgress('rendering', 'rendering'), false);
+  assert.equal(guestStageIsProgress('rendering', 'sessions'), true);
+  assert.equal(guestStageIsProgress('sessions', 'a-stage-of-a-newer-guest'), true);
 });

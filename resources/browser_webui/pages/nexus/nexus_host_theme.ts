@@ -41,6 +41,8 @@ export const HOST_THEME_ROLES: ReadonlyArray<readonly [role: string, cssVar: str
   // The accent (buttons, active states) and text on it.
   ['primary', '--color-sys-primary'],
   ['onPrimary', '--color-sys-on-primary'],
+  // The theme's red (unread counts, destructive text). sys-error.
+  ['error', '--color-sys-error'],
   // Focus ring. cr-focus-outline-color.
   ['focusRing', '--cr-focus-outline-color'],
 ];

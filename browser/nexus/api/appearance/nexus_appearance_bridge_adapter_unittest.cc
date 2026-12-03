@@ -137,7 +137,7 @@ TEST_F(NexusAppearanceBridgeAdapterTest,
   // The core roles all resolved to a concrete rgb() string.
   for (const char* role :
        {"surface", "toolbar", "textPrimary", "primary", "onPrimary",
-        "focusRing"}) {
+        "error", "focusRing"}) {
     const std::string* value = colors->FindString(role);
     ASSERT_TRUE(value) << role;
     EXPECT_EQ(value->find("rgb("), 0u) << role << " = " << *value;

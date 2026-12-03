@@ -215,6 +215,8 @@ const struct RoleColorId {
     // --color-sys-primary / --color-sys-on-primary (the accent + text on it).
     {"primary", ui::kColorSysPrimary},
     {"onPrimary", ui::kColorSysOnPrimary},
+    // --color-sys-error (the theme's red: unread counts, destructive text).
+    {"error", ui::kColorSysError},
     // --color-sys-state-focus-ring (focusRing).
     {"focusRing", ui::kColorSysStateFocusRing},
 };

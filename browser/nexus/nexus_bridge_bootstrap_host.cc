@@ -1,6 +1,7 @@
 #include "custom_browser/browser/nexus/nexus_bridge_bootstrap_host.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "custom_browser/browser/nexus/api/fs/nexus_fs_host.h"
 #include "custom_browser/browser/nexus/api/shell/host_shell.h"
+#include "custom_browser/browser/nexus/managed_settings_dir.h"
 #include "custom_browser/browser/nexus/nexus_bridge_port_service.h"
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
 #include "custom_browser/browser/nexus/nexus_browser_tools_config.h"
@@ -72,6 +74,9 @@ NexusHostEnvironment ProbeHostEnvironment(const base::FilePath& cwd) {
   base::FilePath temp_dir;
   if (base::GetTempDir(&temp_dir)) {
     environment.temp_dir = temp_dir.AsUTF8Unsafe();
+  }
+  if (std::optional<base::FilePath> managed = TrustedManagedSettingsDir()) {
+    environment.managed_settings_dir = managed->AsUTF8Unsafe();
   }
   const HostShellAvailability availability = ResolveHostShellAvailability();
   NexusFsHost::SystemInfoResult system = fs_host->SystemInfoFor(availability);

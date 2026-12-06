@@ -40,6 +40,9 @@ struct NexusHostEnvironment {
   // The system temporary directory, absolute: the root a session's scratchpad
   // hangs under.
   std::string temp_dir;
+  // The machine-wide managed settings folder, absolute; set only when no one
+  // but an administrator can write it (F-13). Empty: no managed layer.
+  std::string managed_settings_dir;
   // The `fs.systemInfo` answer.
   std::string platform;
   std::string os_version;

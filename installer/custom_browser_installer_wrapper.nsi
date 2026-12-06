@@ -428,6 +428,64 @@ Function CloseRunningProduct
   Abort
 FunctionEnd
 
+; Security: the managed settings folder %ProgramData%\Velloc outranks every
+; other settings file, so only administrators may write it (F-13). A system
+; install creates it, or takes over one an administrator owns: owner
+; Administrators, a protected ACL (SYSTEM and Administrators full, Users
+; read), every item under it reset to inherit that, links never followed. A
+; folder no administrator owns may have been made by a user, who could keep a
+; handle to it: it is moved aside, never adopted. A per-user install cannot
+; and leaves it alone. A failure is logged and the install goes on. Uninstall
+; keeps the folder.
+!define MANAGED_SETTINGS_SUBDIR "Velloc"
+; Well-known SIDs, so the ACL is right on every display language.
+!define SID_SYSTEM "*S-1-5-18"
+!define SID_ADMINISTRATORS "*S-1-5-32-544"
+!define SID_USERS "*S-1-5-32-545"
+!define SID_SYSTEM_BARE "S-1-5-18"
+!define SID_ADMINISTRATORS_BARE "S-1-5-32-544"
+
+Function LockManagedSettingsDir
+  ${If} $InstallMode != "system"
+    Return
+  ${EndIf}
+  ReadEnvStr $R0 "ProgramData"
+  ${If} $R0 == ""
+    DetailPrint "ProgramData is not set; the managed settings folder was not created."
+    Return
+  ${EndIf}
+  StrCpy $R0 "$R0\\${MANAGED_SETTINGS_SUBDIR}"
+  ${If} ${FileExists} "$R0\\*.*"
+    ExecWait `"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "if ((Get-Acl -LiteralPath '$R0').GetOwner([Security.Principal.SecurityIdentifier]).Value -in '${SID_ADMINISTRATORS_BARE}','${SID_SYSTEM_BARE}') { exit 0 }; exit 1"` $R1
+    ${If} $R1 != 0
+      StrCpy $R2 0
+      ${Do}
+        IntOp $R2 $R2 + 1
+      ${LoopWhile} ${FileExists} "$R0.untrusted-$R2"
+      Rename "$R0" "$R0.untrusted-$R2"
+      ${If} ${FileExists} "$R0\\*.*"
+        DetailPrint "Could not move aside $R0, which administrators do not own; it stays untrusted."
+        Return
+      ${EndIf}
+      DetailPrint "Moved $R0, which administrators did not own, to $R0.untrusted-$R2."
+    ${EndIf}
+  ${EndIf}
+  CreateDirectory "$R0"
+  ; Explicit entries anyone added go first, then the inherited ones.
+  ExecWait '"$SYSDIR\\icacls.exe" "$R0" /reset /T /L /C /Q' $R1
+  ${If} $R1 == 0
+    ExecWait '"$SYSDIR\\icacls.exe" "$R0" /setowner ${SID_ADMINISTRATORS} /T /L /C /Q' $R1
+  ${EndIf}
+  ${If} $R1 == 0
+    ExecWait '"$SYSDIR\\icacls.exe" "$R0" /inheritance:r /grant:r ${SID_SYSTEM}:(OI)(CI)F ${SID_ADMINISTRATORS}:(OI)(CI)F ${SID_USERS}:(OI)(CI)RX /Q' $R1
+  ${EndIf}
+  ${If} $R1 == 0
+    DetailPrint "Managed settings folder $R0 is writable by administrators only."
+  ${Else}
+    DetailPrint "Could not lock the managed settings folder $R0 (icacls exit code $R1)."
+  ${EndIf}
+FunctionEnd
+
 Section "Install"
   Call ConfirmBetaUninstall
   Call CloseRunningProduct
@@ -436,6 +494,7 @@ Section "Install"
   Call UninstallLegacySchemeInstall
   Call RecordInstallerChannel
   Call SkipBrowserFirstRun
+  Call LockManagedSettingsDir
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   SetCompress off

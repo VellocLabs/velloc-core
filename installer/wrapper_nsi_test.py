@@ -668,6 +668,116 @@ class WrapperBrandingTest(unittest.TestCase):
     self.assertRegex(_wrapper_default(self.source, 'MINI_COPYRIGHT'),
                      '^%s$' % pattern)
 
+
+def _is_elevated():
+  try:
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+  except (AttributeError, OSError):
+    return False
+
+
+_SIDS = {
+    '${SID_SYSTEM}': '*S-1-5-18',
+    '${SID_ADMINISTRATORS}': '*S-1-5-32-544',
+    '${SID_USERS}': '*S-1-5-32-545',
+}
+
+
+class ManagedSettingsDirTest(unittest.TestCase):
+  """The machine-wide managed settings folder is admin-writable only (F-13)."""
+
+  def setUp(self):
+    with open(_WRAPPER, encoding='utf-8') as f:
+      self.source = f.read()
+    self.body = _function_body(self.source, 'LockManagedSettingsDir')
+    self.assertIsNotNone(self.body)
+
+  def _icacls_commands(self):
+    return re.findall(r"""^\s*ExecWait '("\$SYSDIR\\\\icacls\.exe" .*)' \$R1$""",
+                      self.body, re.MULTILINE)
+
+  def test_only_a_system_install_touches_the_folder(self):
+    guard = re.search(r'\$\{If\} \$InstallMode != "system"\s*\n\s*Return\s*\n',
+                      self.body)
+    self.assertIsNotNone(guard)
+    self.assertLess(guard.start(), self.body.index('CreateDirectory'))
+
+  def test_folder_is_velloc_under_program_data(self):
+    self.assertIn('ReadEnvStr $R0 "ProgramData"', self.body)
+    self.assertIn('!define MANAGED_SETTINGS_SUBDIR "Velloc"', self.source)
+
+  def test_resets_then_takes_ownership_then_protects(self):
+    commands = self._icacls_commands()
+    self.assertEqual(len(commands), 3, commands)
+    reset, owner, protect = commands
+    self.assertIn('/reset /T /L', reset)
+    self.assertIn('/setowner ${SID_ADMINISTRATORS} /T /L', owner)
+    self.assertIn('/inheritance:r /grant:r', protect)
+    grants = re.findall(r'\$\{(SID_\w+)\}:\(OI\)\(CI\)(\w+)', protect)
+    self.assertEqual(sorted(grants), [('SID_ADMINISTRATORS', 'F'),
+                                      ('SID_SYSTEM', 'F'),
+                                      ('SID_USERS', 'RX')])
+
+  def test_a_folder_no_administrator_owns_is_moved_aside(self):
+    check = self.body.index('Get-Acl -LiteralPath')
+    self.assertLess(check, self.body.index('CreateDirectory'))
+    self.assertIn("-in '${SID_ADMINISTRATORS_BARE}','${SID_SYSTEM_BARE}'",
+                  self.body)
+    self.assertIn('!define SID_SYSTEM_BARE "S-1-5-18"', self.source)
+    self.assertIn('!define SID_ADMINISTRATORS_BARE "S-1-5-32-544"', self.source)
+    moved = self.body.index('Rename "$R0" "$R0.untrusted-$R2"')
+    self.assertLess(check, moved)
+    self.assertLess(moved, self.body.index('CreateDirectory'))
+
+  def test_a_folder_that_cannot_be_moved_is_left_unlocked(self):
+    tail = self.body[self.body.index('Rename "$R0"'):]
+    gave_up = re.search(r'\$\{If\} \$\{FileExists\} "\$R0\\\\\*\.\*"\s*\n'
+                        r'\s*DetailPrint [^\n]*\n\s*Return', tail)
+    self.assertIsNotNone(gave_up)
+    self.assertLess(gave_up.start(), tail.index('CreateDirectory'))
+
+  def test_sids_are_well_known(self):
+    for name, sid in _SIDS.items():
+      self.assertIn('!define %s "%s"' % (name[2:-1], sid), self.source)
+
+  def test_each_step_runs_only_after_the_one_before_succeeded(self):
+    self.assertEqual(self.body.count('${If} $R1 == 0'), 3)
+
+  def test_locked_before_the_mini_installer_runs(self):
+    section = _install_section(self.source)
+    self.assertEqual(section.count('Call LockManagedSettingsDir'), 1)
+    self.assertLess(section.index('Call LockManagedSettingsDir'),
+                    section.index('ExecWait'))
+
+  @unittest.skipUnless(os.name == 'nt' and _is_elevated(),
+                       'changing a folder owner needs an elevated prompt')
+  def test_commands_leave_a_folder_users_cannot_write(self):
+    work = tempfile.mkdtemp()
+    self.addCleanup(shutil.rmtree, work, True)
+    self.addCleanup(subprocess.run, ['icacls', work, '/reset', '/T', '/Q'],
+                    capture_output=True)
+    planted = os.path.join(work, 'sub', 'managed-settings.json')
+    os.makedirs(os.path.dirname(planted))
+    with open(planted, 'w') as f:
+      f.write('{}')
+    subprocess.run(['icacls', work, '/grant', '*S-1-1-0:(OI)(CI)F', '/T'],
+                   check=True, capture_output=True)
+    sysdir = os.path.join(os.environ['SystemRoot'], 'System32')
+    for command in self._icacls_commands():
+      command = command.replace('$SYSDIR\\\\', sysdir + '\\')
+      command = command.replace('$R0', work)
+      for name, sid in _SIDS.items():
+        command = command.replace(name, sid)
+      result = subprocess.run(command, capture_output=True, text=True)
+      self.assertEqual(result.returncode, 0, command + result.stdout)
+    for path in (work, planted):
+      listing = subprocess.run(['icacls', path], capture_output=True,
+                               text=True).stdout
+      self.assertNotIn('Everyone', listing)
+      self.assertRegex(listing, r'BUILTIN\\Users:.*\(RX\)')
+      self.assertNotRegex(listing, r'BUILTIN\\Users:.*\((F|M|W)\)')
+
 @unittest.skipUnless(_find_makensis(), 'makensis not installed')
 class WrapperCompilesTest(unittest.TestCase):
 

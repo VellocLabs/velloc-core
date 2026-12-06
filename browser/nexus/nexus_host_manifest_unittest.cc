@@ -53,6 +53,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   environment.platform = "win32";
   environment.os_version = "Windows 11 Pro 10.0.26200";
   environment.temp_dir = "C:\\temp";
+  environment.managed_settings_dir = "C:/ProgramData/Velloc";
   environment.shell = "bash";
   environment.powershell = "pwsh";
   environment.bash_available = true;
@@ -71,6 +72,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   EXPECT_EQ(text("home"), environment.home);
   EXPECT_EQ(text("cwd"), environment.cwd);
   EXPECT_EQ(text("tempDir"), environment.temp_dir);
+  EXPECT_EQ(text("managedSettingsDir"), "C:/ProgramData/Velloc");
   EXPECT_EQ(text("platform"), "win32");
   EXPECT_EQ(text("osVersion"), "Windows 11 Pro 10.0.26200");
   EXPECT_EQ(text("shell"), "bash");
@@ -96,6 +98,7 @@ TEST(NexusHostManifestTest, HostEnvironmentOmitsUnknownFacts) {
   EXPECT_EQ(dict->Find("home"), nullptr);
   EXPECT_EQ(dict->Find("cwd"), nullptr);
   EXPECT_EQ(dict->Find("hostName"), nullptr);
+  EXPECT_EQ(dict->Find("managedSettingsDir"), nullptr);
   EXPECT_NE(dict->FindString("platform"), nullptr);
   ASSERT_TRUE(dict->FindDict("shells"));
   EXPECT_EQ(dict->FindDict("shells")->FindBool("bash"), false);

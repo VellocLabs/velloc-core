@@ -37,6 +37,9 @@ struct NexusHostEnvironment {
   std::string home;
   // The runtime's working directory, absolute: the `fs.cwd` answer.
   std::string cwd;
+  // The system temporary directory, absolute: the root a session's scratchpad
+  // hangs under.
+  std::string temp_dir;
   // The `fs.systemInfo` answer.
   std::string platform;
   std::string os_version;

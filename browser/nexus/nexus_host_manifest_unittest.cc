@@ -52,6 +52,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   environment.cwd = "C:\\Users\\u\\AppData\\Local\\Velloc";
   environment.platform = "win32";
   environment.os_version = "Windows 11 Pro 10.0.26200";
+  environment.temp_dir = "C:\\temp";
   environment.shell = "bash";
   environment.powershell = "pwsh";
   environment.bash_available = true;
@@ -69,6 +70,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   };
   EXPECT_EQ(text("home"), environment.home);
   EXPECT_EQ(text("cwd"), environment.cwd);
+  EXPECT_EQ(text("tempDir"), environment.temp_dir);
   EXPECT_EQ(text("platform"), "win32");
   EXPECT_EQ(text("osVersion"), "Windows 11 Pro 10.0.26200");
   EXPECT_EQ(text("shell"), "bash");

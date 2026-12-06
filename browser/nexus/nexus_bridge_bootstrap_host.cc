@@ -6,6 +6,7 @@
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
@@ -68,6 +69,10 @@ NexusHostEnvironment ProbeHostEnvironment(const base::FilePath& cwd) {
       base::MakeRefCounted<NexusFsHost>(cwd);
   environment.home = fs_host->UserHome();
   environment.cwd = fs_host->Cwd();
+  base::FilePath temp_dir;
+  if (base::GetTempDir(&temp_dir)) {
+    environment.temp_dir = temp_dir.AsUTF8Unsafe();
+  }
   const HostShellAvailability availability = ResolveHostShellAvailability();
   NexusFsHost::SystemInfoResult system = fs_host->SystemInfoFor(availability);
   environment.platform = std::move(system.platform);

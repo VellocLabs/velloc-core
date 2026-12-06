@@ -167,6 +167,7 @@ base::DictValue BuildHostEnvironmentDict(
   base::DictValue dict;
   SetIfKnown(dict, "home", environment.home);
   SetIfKnown(dict, "cwd", environment.cwd);
+  SetIfKnown(dict, "tempDir", environment.temp_dir);
   SetIfKnown(dict, "platform", environment.platform);
   SetIfKnown(dict, "osVersion", environment.os_version);
   SetIfKnown(dict, "shell", environment.shell);

@@ -21,6 +21,8 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/test/mock_render_process_host.h"
@@ -32,7 +34,6 @@
 #include "custom_browser/browser/nexus/panel/nexus_parked_page_workers.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
 #include "net/base/net_errors.h"
-#include "net/http/http_response_headers.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace nexus {
@@ -507,12 +508,7 @@ TEST_F(NexusBackgroundPanelHostTest, FailedRuntimeLoadKeepsTheParkedPage) {
   StartLiveRuntime();
   content::WebContents* guest =
       host()->runtime_host_for_testing()->GetInnerWebContents().front();
-  std::unique_ptr<content::NavigationSimulator> load =
-      content::NavigationSimulator::CreateBrowserInitiated(
-          GURL("https://runtime.test/down"), guest);
-  load->SetResponseHeaders(base::MakeRefCounted<net::HttpResponseHeaders>(
-      "HTTP/1.1 503 Service Unavailable"));
-  load->Commit();
+  guest->GetController().GetLastCommittedEntry()->SetHttpStatusCode(503);
   host()->Park(MakeContents());
 
   task_environment()->FastForwardBy(

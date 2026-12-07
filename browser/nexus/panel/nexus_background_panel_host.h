@@ -41,9 +41,10 @@ inline constexpr char kParkedUiReleaseDelaySwitch[] =
 // here instead of destroying them; the next kNexus window `Take()`s them back.
 // A parked page that stays idle (IsParkedAndIdle) and silent for the release
 // delay is destroyed, ending its UI renderer; the sessions run on in the
-// runtime host page, and the next window loads a fresh page (P-2). Holds a ScopedProfileKeepAlive so the
-// Profile is not unloaded under a parked page. Also owns the profile's runtime
-// host page and turns on the partition's two guest process groups.
+// runtime host page, and the next window loads a fresh page (P-2). Holds a
+// ScopedProfileKeepAlive so the Profile is not unloaded under a parked page.
+// Also owns the profile's runtime host page and turns on the partition's two
+// guest process groups.
 class NexusBackgroundPanelHost : public KeyedService,
                                  public content::WebContentsObserver {
  public:

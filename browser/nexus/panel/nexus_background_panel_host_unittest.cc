@@ -499,6 +499,24 @@ TEST_F(NexusBackgroundPanelHostTest, ParkedPageWithoutALiveRuntimeIsKept) {
   host()->Shutdown();
 }
 
+// A runtime host guest that only shows a failed load runs no runtime, so the
+// parked page, which may then carry it, is kept. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, FailedRuntimeLoadKeepsTheParkedPage) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  content::WebContents* guest =
+      host()->runtime_host_for_testing()->GetInnerWebContents().front();
+  content::NavigationSimulator::NavigateAndFailFromBrowser(
+      guest, GURL("https://runtime.test/down"), net::ERR_CONNECTION_REFUSED);
+  host()->Park(MakeContents());
+
+  task_environment()->FastForwardBy(
+      NexusBackgroundPanelHost::kParkedUiReleaseDelay * 3);
+  EXPECT_TRUE(host()->has_parked());
+  EXPECT_FALSE(host()->runtime_host_has_guest());
+  host()->Shutdown();
+}
+
 // A worker in the parked page cancels the delay, and its end starts a whole
 // new one. (P-2)
 TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageRestartsTheDelay) {

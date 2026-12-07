@@ -28,6 +28,7 @@
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "custom_browser/browser/nexus/panel/nexus_parked_page_workers.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
@@ -66,6 +67,19 @@ base::TimeDelta ParkedUiReleaseDelay() {
     return base::Milliseconds(milliseconds);
   }
   return NexusBackgroundPanelHost::kParkedUiReleaseDelay;
+}
+
+// Whether `guest` shows a loaded web app: not dead or loading, and not the
+// page of a failed load, which runs no runtime.
+bool RunsLoadedApp(content::WebContents* guest) {
+  if (guest->IsCrashed() || guest->IsLoading() ||
+      guest->GetLastCommittedURL().is_empty() ||
+      guest->GetPrimaryMainFrame()->IsErrorDocument()) {
+    return false;
+  }
+  content::NavigationEntry* entry =
+      guest->GetController().GetLastCommittedEntry();
+  return !entry || entry->GetHttpStatusCode() < 400;
 }
 
 }  // namespace
@@ -222,8 +236,7 @@ bool NexusBackgroundPanelHost::runtime_host_has_guest() const {
     return false;
   }
   for (content::WebContents* guest : runtime_host_->GetInnerWebContents()) {
-    if (!guest->IsCrashed() && !guest->IsLoading() &&
-        !guest->GetLastCommittedURL().is_empty()) {
+    if (RunsLoadedApp(guest)) {
       return true;
     }
   }

@@ -32,6 +32,7 @@
 #include "custom_browser/browser/nexus/panel/nexus_parked_page_workers.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
 #include "net/base/net_errors.h"
+#include "net/http/http_response_headers.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace nexus {
@@ -499,15 +500,19 @@ TEST_F(NexusBackgroundPanelHostTest, ParkedPageWithoutALiveRuntimeIsKept) {
   host()->Shutdown();
 }
 
-// A runtime host guest that only shows a failed load runs no runtime, so the
-// parked page, which may then carry it, is kept. (P-2)
+// A runtime host guest that only shows a failed load (here an HTTP error)
+// runs no runtime, so the parked page, which may then carry it, is kept. (P-2)
 TEST_F(NexusBackgroundPanelHostTest, FailedRuntimeLoadKeepsTheParkedPage) {
   ASSERT_TRUE(host());
   StartLiveRuntime();
   content::WebContents* guest =
       host()->runtime_host_for_testing()->GetInnerWebContents().front();
-  content::NavigationSimulator::NavigateAndFailFromBrowser(
-      guest, GURL("https://runtime.test/down"), net::ERR_CONNECTION_REFUSED);
+  std::unique_ptr<content::NavigationSimulator> load =
+      content::NavigationSimulator::CreateBrowserInitiated(
+          GURL("https://runtime.test/down"), guest);
+  load->SetResponseHeaders(base::MakeRefCounted<net::HttpResponseHeaders>(
+      "HTTP/1.1 503 Service Unavailable"));
+  load->Commit();
   host()->Park(MakeContents());
 
   task_environment()->FastForwardBy(

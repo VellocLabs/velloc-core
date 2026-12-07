@@ -474,11 +474,9 @@ class BrowserTool : public ToolBase, public JsDialogWatcher::Delegate {
   void OnJsDialogOpened(int32_t tab_id) override;
   void OnJsDialogClosed(int32_t tab_id) override;
 
-  // Session tab bookkeeping. `tab_group_id_` is unset until the first bind.
-  // `session_tabs_` is reconciled with `NexusSessionTabTag` at shutdown so
+  // Session tab bookkeeping. `session_tabs_` is reconciled with `NexusSessionTabTag` at shutdown so
   // dragged-out tabs still close. `last_work_tab_` is set only when a tool
   // dispatches against a tab.
-  std::optional<tab_groups::TabGroupId> tab_group_id_;
   base::flat_set<tabs::TabHandle> session_tabs_;
   tabs::TabHandle last_work_tab_;
 

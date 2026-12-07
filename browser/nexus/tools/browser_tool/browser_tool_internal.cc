@@ -30,6 +30,7 @@
 #include "custom_browser/browser/nexus/session/nexus_session_features.h"
 #include "custom_browser/browser/nexus/session/nexus_session_tab_tag.h"
 #include "custom_browser/browser/nexus/tools/browser_tool/browser_tool.h"
+#include "custom_browser/ui/view/agent_tab_host.h"
 #include "custom_browser/ui/view/custom_browser_window_util.h"
 
 namespace nexus::browser_tool_internal {
@@ -300,12 +301,18 @@ std::optional<int32_t> ResolveCreateTabWindowSessionId(Profile* profile) {
   // display tabs hosted in the Nexus window's own tab strip
   // (main-contents-view shows that window's active tab). Fall back to the
   // active window only when no Nexus window exists (teardown races; while
-  // a guest is alive the panel's window exists by construction).
+  // a guest is alive the panel's window exists by construction). With no
+  // Nexus window the tab goes to the hidden agent-tab host, created on
+  // demand (F-21), and only when that fails to the active window.
   if (!::nexus::ShouldHostAgentTabsInSeparateWindow(profile)) {
     BrowserWindowInterface* nexus_window =
         custom_browser::window_util::FindNexusWindow(profile);
     if (nexus_window) {
       return nexus_window->GetSessionID().id();
+    }
+    if (BrowserWindowInterface* host =
+            custom_browser::agent_tab_host::HostForNewAgentTab(profile)) {
+      return host->GetSessionID().id();
     }
     return GetActiveWindowSessionId(profile);
   }

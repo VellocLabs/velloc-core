@@ -37,6 +37,13 @@
 #include "custom_browser/ui/startup/nexus_startup_prompts.h"
 #include "custom_browser/ui/view/custom_browser_view_layout.h"
 #include "custom_browser/ui/view/custom_browser_window_util.h"
+#include "custom_browser/ui/view/agent_tab_host.h"
+#include "custom_browser/ui/view/agent_tab_host_policy.h"
+#include "custom_browser/browser/nexus/session/nexus_session_tab_tag.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "custom_browser/ui/view/window_hit_test.h"
 #include "custom_browser/ui/view/window_placement_stability.h"
 #include "custom_browser/ui/web_ui/custom_browser_webui_view.h"
@@ -180,6 +187,9 @@ void CustomBrowserView::OnUIModeChanged(custom_browser::mojom::UIMode ui_mode) {
   // The real mode is authoritative from here on — drop the Nexus-destined
   // boot marker (see InitializeCustomBrowser).
   nexus_mode_pending_ = false;
+  if (ui_mode == UIMode::kNexus) {
+    TakeTabsFromHostSoon();
+  }
   // The native title source flips with the mode (see GetWindowTitle): entering
   // kNexus must replace the tab-derived title immediately, and leaving kNexus
   // must restore default Chromium behavior.
@@ -375,8 +385,25 @@ void CustomBrowserView::InitializeCustomBrowser() {
     if (single_web_title) {
       single_web_title_ = std::move(*single_web_title);
     }
+    // The agent-tab host (F-21) is decided by its creator the same way and
+    // stays a normal-mode window.
+    agent_tab_host_ = !single_web_window_ &&
+                      custom_browser::agent_tab_host::ConsumePendingHostWindow(
+                          profile);
+    if (agent_tab_host_ && g_browser_process->local_state()) {
+      background_mode_registrar_.Init(g_browser_process->local_state());
+      background_mode_registrar_.Add(
+          ::prefs::kBackgroundModeEnabled,
+          base::BindRepeating(&CustomBrowserView::OnBackgroundModeChanged,
+                              base::Unretained(this)));
+    }
+    if (agent_tab_host_) {
+      closing_all_browsers_subscription_ =
+          chrome::AddClosingAllBrowsersCallback(base::BindRepeating(
+              &CustomBrowserView::OnClosingAllBrowsers, base::Unretained(this)));
+    }
     const bool force_normal =
-        single_web_window_ ||
+        single_web_window_ || agent_tab_host_ ||
         custom_browser::window_util::ConsumePendingExternalUrlWindow(profile);
     bool want_nexus = false;
     if (single_web_window_) {
@@ -411,7 +438,7 @@ void CustomBrowserView::InitializeCustomBrowser() {
       UpdateTitleBar();
     }
 
-    if (!nexus_mode_pending_ && !single_web_window_) {
+    if (!nexus_mode_pending_ && !single_web_window_ && !agent_tab_host_) {
       // This window comes up as a normal browser window: if the kNexus
       // startup window suppressed the session-crashed bubble, surface the
       // deferred restore offer here (any normal window qualifies — link
@@ -758,9 +785,9 @@ void CustomBrowserView::OnTabStripModelChanged(
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
   BrowserView::OnTabStripModelChanged(tab_strip_model, change, selection);
-  if (!single_web_window_ ||
-      change.type() != TabStripModelChange::kInserted ||
-      tab_strip_model->count() <= 1) {
+  if (change.type() != TabStripModelChange::kInserted ||
+      (!agent_tab_host_ &&
+       (!single_web_window_ || tab_strip_model->count() <= 1))) {
     return;
   }
   std::vector<tabs::TabHandle> extra;
@@ -772,9 +799,120 @@ void CustomBrowserView::OnTabStripModelChanged(
   }
   // The strip may not be changed from inside its own notification.
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&CustomBrowserView::MoveTabsToNormalWindow,
-                                weak_ptr_factory_.GetWeakPtr(),
-                                std::move(extra)));
+      FROM_HERE,
+      base::BindOnce(agent_tab_host_
+                         ? &CustomBrowserView::SettleHostInsertedTabs
+                         : &CustomBrowserView::MoveTabsToNormalWindow,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(extra)));
+}
+
+void CustomBrowserView::SettleHostInsertedTabs(
+    std::vector<tabs::TabHandle> tabs) {
+  TabStripModel* strip = browser()->tab_strip_model();
+  std::vector<tabs::TabHandle> stray;
+  for (const tabs::TabHandle& handle : tabs) {
+    tabs::TabInterface* tab = handle.Get();
+    const int index = tab ? strip->GetIndexOfTab(tab) : TabStripModel::kNoTab;
+    if (index == TabStripModel::kNoTab) {
+      continue;
+    }
+    content::WebContents* contents = tab->GetContents();
+    content::WebContents* opener =
+        contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+    if (!opener) {
+      if (tabs::TabInterface* opener_tab = strip->GetOpenerOfTabAt(index)) {
+        opener = opener_tab->GetContents();
+      }
+    }
+    const custom_browser::agent_tab_host::HostInsertedTab facts{
+        .session_tagged =
+            ::nexus::NexusSessionTabTag::SessionKeyFor(contents) != nullptr,
+        .opened_by_session_tab =
+            opener &&
+            ::nexus::NexusSessionTabTag::SessionKeyFor(opener) != nullptr,
+    };
+    if (!custom_browser::agent_tab_host::KeepsInHost(
+            facts, expected_agent_tabs_, base::TimeTicks::Now())) {
+      stray.push_back(handle);
+    }
+  }
+  if (!stray.empty()) {
+    MoveTabsToNormalWindow(std::move(stray));
+  }
+}
+
+void CustomBrowserView::ExpectAgentTab() {
+  expected_agent_tabs_.push_back(
+      base::TimeTicks::Now() +
+      custom_browser::agent_tab_host::kExpectedAgentTabLifetime);
+}
+
+void CustomBrowserView::OnBackgroundModeChanged() {
+  PrefService* local_state = g_browser_process->local_state();
+  if (local_state &&
+      !local_state->GetBoolean(::prefs::kBackgroundModeEnabled)) {
+    // Close means close: no session tab outlives the window unseen.
+    DropHostTabs();
+  }
+}
+
+void CustomBrowserView::OnClosingAllBrowsers(bool closing) {
+  if (closing) {
+    DropHostTabs();
+  }
+}
+
+void CustomBrowserView::DropHostTabs() {
+  TabStripModel* strip = browser()->tab_strip_model();
+  while (strip->count() > 0) {
+    strip->DetachAndDeleteWebContentsAt(strip->count() - 1);
+  }
+}
+
+void CustomBrowserView::TakeTabsFromHostSoon() {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<CustomBrowserView> view) {
+                       if (view && view->IsNexusUIMode() &&
+                           !view->browser()->tab_strip_model()->closing_all()) {
+                         custom_browser::agent_tab_host::MoveTabsFromHost(
+                             view->browser());
+                       }
+                     },
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
+views::CloseRequestResult CustomBrowserView::OnWindowCloseRequested() {
+  if (IsNexusUIMode()) {
+    custom_browser::agent_tab_host::MoveSessionTabsToHost(browser());
+  }
+  return BrowserView::OnWindowCloseRequested();
+}
+
+void CustomBrowserView::OnWidgetActivationChanged(views::Widget* widget,
+                                                  bool active) {
+  BrowserView::OnWidgetActivationChanged(widget, active);
+  if (active && IsNexusUIMode()) {
+    TakeTabsFromHostSoon();
+  }
+}
+
+void CustomBrowserView::Show() {
+  if (!agent_tab_host_) {
+    BrowserView::Show();
+  }
+}
+
+void CustomBrowserView::ShowInactive() {
+  if (!agent_tab_host_) {
+    BrowserView::ShowInactive();
+  }
+}
+
+void CustomBrowserView::Activate() {
+  if (!agent_tab_host_) {
+    BrowserView::Activate();
+  }
 }
 
 void CustomBrowserView::MoveTabsToNormalWindow(
@@ -782,8 +920,9 @@ void CustomBrowserView::MoveTabsToNormalWindow(
   TabStripModel* source = browser()->tab_strip_model();
   BrowserWindowInterface* target = nullptr;
   for (const tabs::TabHandle& handle : tabs) {
-    // Never empty the window: its first tab stays, whichever path it took.
-    if (source->count() <= 1) {
+    // Never empty a single-web window: its first tab stays, whichever path it
+    // took. The agent-tab host may empty; it then closes.
+    if (single_web_window_ && source->count() <= 1) {
       break;
     }
     const int index = source->GetIndexOfTab(handle.Get());
@@ -822,7 +961,7 @@ void CustomBrowserView::TabStripEmpty() {
 
 void CustomBrowserView::RestoreChromiumHierarchyForTeardown() {
   if (native_ui_container_) {
-    native_ui_container_->RestoreChromiumHierarchy();
+    native_ui_container_->TearDown();
   }
   // The lazily created BookmarkBarView is not in the saved hierarchy: move it
   // back under top_container_ so upstream's teardown removal stays valid. A null

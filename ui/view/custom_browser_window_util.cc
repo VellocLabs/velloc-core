@@ -24,6 +24,7 @@
 #include "custom_browser/browser/nexus/panel/nexus_background_panel_host.h"
 #include "custom_browser/common/custom_browser_switches.h"
 #include "custom_browser/ui/prefs/custom_browser_ui_prefs.h"
+#include "custom_browser/ui/view/agent_tab_host.h"
 #include "custom_browser/ui/view/custom_browser_view.h"
 #include "custom_browser/ui/view/relaunch_command_line.h"
 #include "ui/base/page_transition_types.h"
@@ -74,9 +75,10 @@ BrowserWindowInterface* FindWindowByMode(Profile* profile, bool want_nexus) {
         }
         auto* view = static_cast<CustomBrowserView*>(
             BrowserView::GetBrowserViewForBrowser(browser));
-        // A single-web window is neither the kNexus window nor a normal
-        // window that may receive tabs or URLs.
-        if (view && view->ui_prefs() && !view->IsSingleWebWindow()) {
+        // A single-web window and the agent-tab host are neither the kNexus
+        // window nor a normal window that may receive tabs or URLs.
+        if (view && view->ui_prefs() && !view->IsSingleWebWindow() &&
+            !view->IsAgentTabHost()) {
           // Pending-aware: a window whose kNexus decision was made in
           // InitializeCustomBrowser() but whose mode hasn't landed yet must
           // already classify as the kNexus window, or external URLs /
@@ -231,12 +233,14 @@ bool IsNexusBrowser(BrowserWindowInterface* browser) {
 BrowserWindowInterface* AdjustBrowserForExternalUrlOpen(Profile* profile,
                                          BrowserWindowInterface* candidate) {
   if (candidate && !IsNexusBrowser(candidate) &&
-      !IsSingleWebBrowser(candidate)) {
+      !IsSingleWebBrowser(candidate) &&
+      !agent_tab_host::IsHost(candidate)) {
     // Common case: the startup code already picked a normal window.
     return candidate;
   }
   if (candidate) {
-    // The picked window is the kNexus chat window or a single-web window —
+    // The picked window is the kNexus chat window, a single-web window or
+    // the hidden agent-tab host —
     // reroute to any existing
     // normal window instead (FindNormalWindow ignores workspaces; landing on
     // another workspace beats landing in the chat window).

@@ -1,29 +1,23 @@
 #include "custom_browser/browser/nexus/tools/browser_tool/browser_tool.h"
 
-#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "base/hash/hash.h"
 #include "base/memory/raw_ptr.h"
-#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
-#include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "components/tab_groups/tab_group_color.h"
-#include "components/tab_groups/tab_group_visual_data.h"
-#include "components/tabs/public/tab_group.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "custom_browser/browser/nexus/session/nexus_session_features.h"
 #include "custom_browser/browser/nexus/session/nexus_session_tab_tag.h"
 #include "custom_browser/browser/nexus/session/nexus_session_tab_tracker.h"
 #include "custom_browser/browser/nexus/tools/browser_tool/browser_tool_internal.h"
+#include "custom_browser/ui/view/agent_tab_host.h"
 #include "custom_browser/ui/view/custom_browser_window_util.h"
 #include "ui/gfx/geometry/size.h"
 
@@ -32,37 +26,6 @@ namespace nexus {
 using namespace browser_tool_internal;  // NOLINT(build/namespaces)
 
 namespace {
-
-// Deterministic color picker for the session's tab group. Hashing the
-// session_key onto one of eight non-grey palette entries gives every
-// session a stable color across the browser-process lifetime without
-// requiring any persisted state — group lifetime is in-process anyway.
-tab_groups::TabGroupColorId DeterministicColorFor(
-    std::string_view session_key) {
-  static constexpr std::array<tab_groups::TabGroupColorId, 8> kPalette = {
-      tab_groups::TabGroupColorId::kBlue,
-      tab_groups::TabGroupColorId::kRed,
-      tab_groups::TabGroupColorId::kYellow,
-      tab_groups::TabGroupColorId::kGreen,
-      tab_groups::TabGroupColorId::kPink,
-      tab_groups::TabGroupColorId::kPurple,
-      tab_groups::TabGroupColorId::kCyan,
-      tab_groups::TabGroupColorId::kOrange,
-  };
-  const size_t i = base::FastHash(session_key) % kPalette.size();
-  return kPalette[i];
-}
-
-std::u16string TabGroupTitleFor(std::string_view session_key) {
-  // Twelve chars is enough to disambiguate typical short session ids
-  // without bloating the tab-strip pill.
-  constexpr size_t kMaxLen = 12;
-  std::string truncated(session_key.substr(0, kMaxLen));
-  if (session_key.size() > kMaxLen) {
-    truncated.append("...");
-  }
-  return base::UTF8ToUTF16("Nexus: " + truncated);
-}
 
 // Resolve (Browser*, TabStripModel*, index, WebContents*) for a handle.
 // `browser` is null when the tab is gone or its WebContents is
@@ -135,39 +98,17 @@ void BrowserTool::BindTabToSession(tabs::TabHandle handle) {
   }
   ::nexus::NexusSessionTabTag::AttachTo(located.contents, GetSessionKey());
 
-  // Add to (or create) the session's tab group. Best-effort: some
-  // browser types (devtools, app windows) disable groups; that's fine,
-  // the tag is still the source of truth. The visual group chrome is
-  // kNexus-window-only: tabs hosted in a normal browsing window (the
-  // separate-agent-window pref, or a user drag) stay ordinary-looking
-  // tabs — the user asked for the session grouping to be invisible
-  // there. The tag still associates them with the session.
+  // Join the session's tab group in this strip, or start it. Best-effort:
+  // some browser types disable groups, and the tag stays the source of
+  // truth. The group is looked up per strip, never cached, because session
+  // tabs move between the kNexus window and the agent-tab host (F-21). The
+  // visual group chrome is kNexus-window-only: tabs in a normal browsing
+  // window (the separate-agent-window pref, a user drag) or in the hidden
+  // host stay ungrouped; the tag still ties them to the session.
   if (located.browser && located.tab_strip &&
-      custom_browser::window_util::IsNexusBrowser(located.browser) &&
-      located.tab_strip->SupportsTabGroups() &&
-      located.index != TabStripModel::kNoTab) {
-    if (tab_group_id_.has_value()) {
-      std::optional<tab_groups::TabGroupId> current =
-          located.tab_strip->GetTabGroupForTab(located.index);
-      if (current != tab_group_id_) {
-        located.tab_strip->AddToExistingGroup({located.index}, *tab_group_id_,
-                                               /*add_to_end=*/true);
-      }
-    } else {
-      tab_group_id_ = located.tab_strip->AddToNewGroup({located.index});
-      if (TabGroup* group = located.tab_strip->group_model()->GetTabGroup(
-              *tab_group_id_)) {
-        tab_groups::TabGroupVisualData visual_data(
-            TabGroupTitleFor(GetSessionKey()),
-            DeterministicColorFor(GetSessionKey()),
-            /*is_collapsed=*/false);
-        group->SetVisualData(std::move(visual_data),
-                              /*is_customized=*/true);
-      }
-      LOG(INFO) << "[BrowserTool] created tab group for session="
-                << GetSessionKey()
-                << " group=" << tab_group_id_->ToString();
-    }
+      custom_browser::window_util::IsNexusBrowser(located.browser)) {
+    custom_browser::agent_tab_host::AddTabToSessionGroup(
+        located.tab_strip, located.index, GetSessionKey());
   }
 
   session_tabs_.insert(handle);
@@ -257,7 +198,6 @@ void BrowserTool::CloseAllSessionTabsOnDestroy() {
       GetSessionKey().empty()) {
     session_tab_capture_holds_.clear();
     session_tabs_.clear();
-    tab_group_id_.reset();
     return;
   }
   // The tag — not session_tabs_ — is authoritative. A tab the user
@@ -268,6 +208,11 @@ void BrowserTool::CloseAllSessionTabsOnDestroy() {
   for (const tabs::TabHandle& handle : tabs) {
     LocatedTab located = LocateTabForHandle(handle);
     if (!located.tab_strip || located.index == TabStripModel::kNoTab) {
+      continue;
+    }
+    // Nobody can answer a beforeunload dialog in the hidden agent-tab host.
+    if (custom_browser::agent_tab_host::IsHost(located.browser)) {
+      located.tab_strip->DetachAndDeleteWebContentsAt(located.index);
       continue;
     }
     // CLOSE_USER_GESTURE keeps the close from being treated as a
@@ -282,7 +227,6 @@ void BrowserTool::CloseAllSessionTabsOnDestroy() {
   // forced-render state before the tabs close.
   session_tab_capture_holds_.clear();
   session_tabs_.clear();
-  tab_group_id_.reset();
 }
 
 }  // namespace nexus

@@ -5,12 +5,13 @@
 # The view sources compile into //chrome/browser/ui, since CustomBrowserView
 # derives from BrowserView. Header-only leaves (window_hit_test.h,
 # relaunch_command_line.h, single_web_window_commands.h,
-# undisplayed_contents_sizer.h) are tested here.
+# undisplayed_contents_sizer.h, agent_tab_host_policy.h) are tested here.
 
 source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "agent_tab_host_policy_unittest.cc",
     "relaunch_command_line_unittest.cc",
     "single_web_window_commands_unittest.cc",
     "undisplayed_contents_sizer_unittest.cc",

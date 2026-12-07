@@ -75,6 +75,11 @@ void NativeUIContainerView::RestoreChromiumHierarchy() {
       custom_browser_view_);
 }
 
+void NativeUIContainerView::TearDown() {
+  torn_down_ = true;
+  RestoreChromiumHierarchy();
+}
+
 void NativeUIContainerView::SaveChromiumHierarchy() {
   DCHECK(native_ui_views_.empty());
   custom_browser::native_ui::utils::SaveChromiumHierarchy(custom_browser_view_);
@@ -149,6 +154,9 @@ void NativeUIContainerView::OnUIModeChanged(
 void NativeUIContainerView::OnLayoutUpdated(
     const NativeViewParams* old_params,
     const NativeViewParams* new_params) {
+  if (torn_down_) {
+    return;
+  }
   auto* native_ui =
       FindNativeUI<custom_browser::native_ui::NativeUI>(old_params);
   DCHECK(native_ui) << "No NativeUI found for updated layout id="
@@ -162,7 +170,9 @@ void NativeUIContainerView::OnLayoutUpdated(
 
 void NativeUIContainerView::OnLayoutAdded(
     const NativeViewParams* native_view_params) {
-  // Implementation for OnLayoutAdded
+  if (torn_down_) {
+    return;
+  }
   auto native_ui = CreateNativeUI(native_view_params);
   if (!native_ui) {
     native_ui =

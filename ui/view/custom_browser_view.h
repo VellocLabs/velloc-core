@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/containers/circular_deque.h"
 #include "base/functional/callback.h"
 #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
 #include "base/gtest_prod_util.h"
@@ -44,6 +45,7 @@
 #include "chrome/common/buildflags.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/infobars/core/infobar_container.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/user_education/common/feature_promo/feature_promo_handle.h"
 #include "components/webapps/browser/banners/app_banner_manager.h"
 #include "content/public/browser/page_user_data.h"
@@ -191,6 +193,15 @@ class CustomBrowserView : public BrowserView,
       const gfx::Point& location) override;
 
   int NonClientHitTest(const gfx::Point& point) override;
+  // A closing kNexus window hands its session tabs to the agent-tab host
+  // before the close runs (F-21).
+  views::CloseRequestResult OnWindowCloseRequested() override;
+  // A kNexus window taking focus takes the host's tabs back (F-21).
+  void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
+  // BrowserWindow: the agent-tab host is never shown or activated (F-21).
+  void Show() override;
+  void ShowInactive() override;
+  void Activate() override;
   // void Layout(PassKey) override;
 
   // TabStripModelObserver: both restore the saved Chromium hierarchy before tab
@@ -200,7 +211,8 @@ class CustomBrowserView : public BrowserView,
   void WillCloseAllTabs(TabStripModel* tab_strip_model) override;
   void TabStripEmpty() override;
   // A single-web window holds one tab: a tab inserted by any other path (a
-  // profile-level open, a restored tab) moves to a normal window (F-29).
+  // profile-level open, a restored tab) moves to a normal window (F-29). The
+  // agent-tab host keeps only session tabs and their popups (F-21).
   void OnTabStripModelChanged(
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
@@ -260,6 +272,14 @@ class CustomBrowserView : public BrowserView,
   // The single-web window's fixed title, set by its creator; empty when the
   // window shows the page's own title. Never changes after init.
   const std::u16string& single_web_title() const { return single_web_title_; }
+
+  // True for the agent-tab host (agent_tab_host.h), pinned from
+  // InitializeCustomBrowser() on.
+  bool IsAgentTabHost() const { return agent_tab_host_; }
+  // Lets the next untagged tab inserted into the host stay: a browser tool
+  // routed a new tab here and binds it to its session after the insert. The
+  // slot lapses if no tab arrives in time.
+  void ExpectAgentTab();
 
   CustomBrowserUiPrefs* ui_prefs() const { return ui_prefs_.get(); }
   NativeUIContainerView* native_ui_container() { return native_ui_container_.get(); }
@@ -330,6 +350,24 @@ private:
   bool single_web_window_ = false;
   std::u16string single_web_title_;
   void MoveTabsToNormalWindow(std::vector<tabs::TabHandle> tabs);
+
+  // Set once in InitializeCustomBrowser() from the pending host marker.
+  bool agent_tab_host_ = false;
+  // Deadlines of the expected agent tabs, oldest first.
+  base::circular_deque<base::TimeTicks> expected_agent_tabs_;
+  // The host drops its tabs when background mode is turned off and when the
+  // app starts closing every window.
+  PrefChangeRegistrar background_mode_registrar_;
+  base::CallbackListSubscription closing_all_browsers_subscription_;
+  void OnBackgroundModeChanged();
+  void OnClosingAllBrowsers(bool closing);
+  // Deletes every host tab without its unload handlers: a beforeunload dialog
+  // in the hidden host could never be answered. The emptied host closes.
+  void DropHostTabs();
+  // Moves the host's inserted tabs that belong elsewhere to a normal window.
+  void SettleHostInsertedTabs(std::vector<tabs::TabHandle> tabs);
+  // Posts MoveTabsFromHost for this window when it is the kNexus window.
+  void TakeTabsFromHostSoon();
 
   bool custom_layout_allowed_ = false;
   bool is_custom_initialized_ = false;

@@ -41,6 +41,10 @@ class NativeUIContainerView : public views::View,
 
   void RestoreChromiumHierarchy();
   void SaveChromiumHierarchy();
+  // The window is closing: restores the Chromium hierarchy for good. The
+  // top-chrome page outlives this until the window goes, and its later layout
+  // messages are ignored.
+  void TearDown();
 
   views::View* FindVisibleView(const gfx::Point& location) const;
 
@@ -75,6 +79,7 @@ class NativeUIContainerView : public views::View,
       native_ui_views_;
 
   bool layout_task_scheduled_ = false;
+  bool torn_down_ = false;
 };
 
 #endif  // CUSTOM_BROWSER_UI_VIEW_NATIVE_UI_CONTAINER_VIEW_H_

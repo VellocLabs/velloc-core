@@ -540,14 +540,25 @@ TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageKeepsIt) {
 
 // A page taken back before its release runs is kept by the new window.
 TEST_F(NexusBackgroundPanelHostTest, TakingThePageBackCancelsTheRelease) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      kParkedUiReleaseDelaySwitch, "2000");
   ASSERT_TRUE(host());
   StartLiveRuntime();
-  host()->Park(MakeContents());
+  std::unique_ptr<content::WebContents> first = MakeContents();
+  content::WebContents* first_raw = first.get();
+  host()->Park(std::move(first));
+  task_environment()->FastForwardBy(base::Seconds(1));
   std::unique_ptr<content::WebContents> taken = host()->Take();
-  ASSERT_TRUE(taken);
-  task_environment()->RunUntilIdle();
+  EXPECT_EQ(taken.get(), first_raw);
+
+  // A page parked after the take gets a full delay of its own, not the rest
+  // of the cancelled one.
+  host()->Park(std::move(taken));
+  task_environment()->FastForwardBy(base::Milliseconds(1500));
+  EXPECT_TRUE(host()->has_parked());
+  task_environment()->FastForwardBy(base::Milliseconds(500));
   EXPECT_FALSE(host()->has_parked());
-  EXPECT_TRUE(taken);
   host()->Shutdown();
 }
 
@@ -580,7 +591,9 @@ TEST_F(NexusBackgroundPanelHostTest, SwitchOverridesTheReleaseDelay) {
   ASSERT_TRUE(host());
   StartLiveRuntime();
   host()->Park(MakeContents());
-  task_environment()->FastForwardBy(base::Seconds(2));
+  task_environment()->FastForwardBy(base::Milliseconds(1999));
+  EXPECT_TRUE(host()->has_parked());
+  task_environment()->FastForwardBy(base::Milliseconds(1));
   EXPECT_FALSE(host()->has_parked());
   host()->Shutdown();
 }

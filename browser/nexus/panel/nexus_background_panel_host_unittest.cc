@@ -8,6 +8,9 @@
 #include <optional>
 
 #include "base/test/bind.h"
+#include "base/test/scoped_command_line.h"
+#include "base/test/task_environment.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
@@ -36,6 +39,22 @@ namespace {
 
 class NexusBackgroundPanelHostTest : public ChromeRenderViewHostTestHarness {
  protected:
+  NexusBackgroundPanelHostTest()
+      : ChromeRenderViewHostTestHarness(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
+  // Starts the runtime host page and loads its guest, so a parked page with
+  // no worker is idle.
+  void StartLiveRuntime() {
+    host()->set_runtime_host_url_for_testing(GURL("about:blank"));
+    host()->set_runtime_host_reload_enabled_for_testing(false);
+    host()->StartRuntimeHost();
+    AttachGuest(host()->runtime_host_for_testing());
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(
+        host()->runtime_host_for_testing()->GetInnerWebContents().front(),
+        GURL("https://runtime.test/"));
+  }
+
   TestingProfile::TestingFactories GetTestingFactories() const override {
     return test::GlicDisablingTestingFactories();
   }
@@ -443,6 +462,120 @@ TEST_F(NexusBackgroundPanelHostTest, ParkedPageWorkersCountOnlyTheGuests) {
   workers->OnBeforeWorkerDestroyed(nested, from_guest);
   EXPECT_FALSE(workers->has_workers());
   EXPECT_EQ(2, changes);
+  host()->Shutdown();
+}
+
+// A parked page that stays idle for the release delay is destroyed; the
+// runtime host page is not. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, IdleParkedPageIsReleasedAfterTheDelay) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  content::WebContents* runtime = host()->runtime_host_for_testing();
+  host()->Park(MakeContents());
+  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
+
+  task_environment()->FastForwardBy(delay - base::Seconds(1));
+  EXPECT_TRUE(host()->has_parked());
+  task_environment()->FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(host()->has_parked());
+  EXPECT_EQ(runtime, host()->runtime_host_for_testing());
+  EXPECT_EQ(nullptr, host()->Take());
+  host()->Shutdown();
+}
+
+// Without a live runtime host guest the parked page may carry the runtime, so
+// no delay runs; it starts when the runtime turns live. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, ParkedPageWithoutALiveRuntimeIsKept) {
+  ASSERT_TRUE(host());
+  host()->Park(MakeContents());
+  task_environment()->FastForwardBy(
+      NexusBackgroundPanelHost::kParkedUiReleaseDelay * 3);
+  EXPECT_TRUE(host()->has_parked());
+
+  StartLiveRuntime();
+  task_environment()->FastForwardBy(
+      NexusBackgroundPanelHost::kParkedUiReleaseDelay);
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+// A worker in the parked page cancels the delay, and its end starts a whole
+// new one. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageRestartsTheDelay) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  std::unique_ptr<content::WebContents> contents = MakeContents();
+  content::WebContents* raw = contents.get();
+  AttachGuest(raw);
+  host()->Park(std::move(contents));
+  NexusParkedPageWorkers* workers = host()->parked_workers_for_testing();
+  ASSERT_TRUE(workers);
+  const content::GlobalRenderFrameHostId frame =
+      raw->GetInnerWebContents().front()->GetPrimaryMainFrame()->GetGlobalId();
+  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
+
+  const blink::DedicatedWorkerToken worker;
+  workers->OnWorkerCreated(worker, content::ChildProcessId(), url::Origin(),
+                           frame);
+  task_environment()->FastForwardBy(delay * 3);
+  EXPECT_TRUE(host()->has_parked());
+
+  workers->OnBeforeWorkerDestroyed(worker, frame);
+  task_environment()->FastForwardBy(delay - base::Seconds(1));
+  EXPECT_TRUE(host()->has_parked());
+  task_environment()->FastForwardBy(base::Seconds(1));
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+// A page taken back before the delay ends is kept, and parking it again
+// starts a whole new delay.
+TEST_F(NexusBackgroundPanelHostTest, TakingThePageBackCancelsTheRelease) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  host()->Park(MakeContents());
+  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
+  task_environment()->FastForwardBy(delay - base::Seconds(1));
+  std::unique_ptr<content::WebContents> taken = host()->Take();
+  ASSERT_TRUE(taken);
+  content::WebContents* raw = taken.get();
+
+  host()->Park(std::move(taken));
+  task_environment()->FastForwardBy(delay - base::Seconds(1));
+  EXPECT_EQ(raw, host()->parked_for_testing());
+  host()->Shutdown();
+}
+
+// A page whose guest plays audio is kept until a delay ends with it silent.
+TEST_F(NexusBackgroundPanelHostTest, AudibleParkedPageIsKept) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  std::unique_ptr<content::WebContents> contents = MakeContents();
+  content::WebContents* raw = contents.get();
+  AttachGuest(raw);
+  content::WebContentsTester* guest = content::WebContentsTester::For(
+      raw->GetInnerWebContents().front());
+  guest->SetIsCurrentlyAudible(true);
+  host()->Park(std::move(contents));
+  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
+
+  task_environment()->FastForwardBy(delay * 3);
+  EXPECT_TRUE(host()->has_parked());
+  guest->SetIsCurrentlyAudible(false);
+  task_environment()->FastForwardBy(delay);
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+TEST_F(NexusBackgroundPanelHostTest, SwitchOverridesTheReleaseDelay) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      kParkedUiReleaseDelaySwitch, "2000");
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  host()->Park(MakeContents());
+  task_environment()->FastForwardBy(base::Seconds(2));
+  EXPECT_FALSE(host()->has_parked());
   host()->Shutdown();
 }
 

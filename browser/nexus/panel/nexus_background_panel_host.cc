@@ -11,10 +11,12 @@
 
 #include "base/callback_list.h"
 #include "base/check.h"
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
@@ -52,6 +54,18 @@ base::RepeatingClosureList& StateChangedCallbacks() {
 std::vector<NexusBackgroundPanelHost*>& LiveHosts() {
   static base::NoDestructor<std::vector<NexusBackgroundPanelHost*>> hosts;
   return *hosts;
+}
+
+base::TimeDelta ParkedUiReleaseDelay() {
+  int milliseconds = 0;
+  if (base::StringToInt(
+          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+              kParkedUiReleaseDelaySwitch),
+          &milliseconds) &&
+      milliseconds >= 0) {
+    return base::Milliseconds(milliseconds);
+  }
+  return NexusBackgroundPanelHost::kParkedUiReleaseDelay;
 }
 
 }  // namespace
@@ -155,6 +169,8 @@ NexusBackgroundPanelHost::NexusBackgroundPanelHost(Profile* profile)
   CHECK(profile_);
   custom_browser::EnableNexusGuestGroups(profile_);
   LiveHosts().push_back(this);
+  state_subscription_ = AddStateChangedCallback(base::BindRepeating(
+      &NexusBackgroundPanelHost::UpdateParkedRelease, base::Unretained(this)));
 }
 
 NexusBackgroundPanelHost::~NexusBackgroundPanelHost() {
@@ -248,11 +264,55 @@ bool NexusBackgroundPanelHost::IsParkedAndIdle(
   }
   for (NexusBackgroundPanelHost* host : LiveHosts()) {
     if (host->parked_.get() == contents) {
-      return host->runtime_host_has_guest() && host->parked_workers_ &&
-             !host->parked_workers_->has_workers();
+      return host->IsParkedPageIdle();
     }
   }
   return false;
+}
+
+bool NexusBackgroundPanelHost::IsParkedPageIdle() const {
+  return parked_ && runtime_host_has_guest() && parked_workers_ &&
+         !parked_workers_->has_workers();
+}
+
+bool NexusBackgroundPanelHost::IsParkedPageAudible() const {
+  if (!parked_) {
+    return false;
+  }
+  if (parked_->IsCurrentlyAudible()) {
+    return true;
+  }
+  for (content::WebContents* guest : parked_->GetInnerWebContents()) {
+    if (guest->IsCurrentlyAudible()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void NexusBackgroundPanelHost::UpdateParkedRelease() {
+  if (!IsParkedPageIdle()) {
+    parked_release_timer_.Stop();
+    return;
+  }
+  if (!parked_release_timer_.IsRunning()) {
+    parked_release_timer_.Start(
+        FROM_HERE, ParkedUiReleaseDelay(),
+        base::BindOnce(&NexusBackgroundPanelHost::ReleaseIdleParkedPage,
+                       base::Unretained(this)));
+  }
+}
+
+void NexusBackgroundPanelHost::ReleaseIdleParkedPage() {
+  if (!IsParkedPageIdle()) {
+    return;
+  }
+  // Audio reports no state change here: look again after another delay.
+  if (IsParkedPageAudible()) {
+    UpdateParkedRelease();
+    return;
+  }
+  DropParked();
 }
 
 // static

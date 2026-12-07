@@ -4,6 +4,7 @@
 
 #include "custom_browser/browser/nexus/panel/nexus_background_panel_host.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <utility>
@@ -309,20 +310,25 @@ void NexusBackgroundPanelHost::UpdateParkedRelease() {
     return;
   }
   if (!parked_release_timer_.IsRunning()) {
-    parked_release_timer_.Start(
-        FROM_HERE, ParkedUiReleaseDelay(),
-        base::BindOnce(&NexusBackgroundPanelHost::ReleaseIdleParkedPage,
-                       base::Unretained(this)));
+    StartParkedRelease(ParkedUiReleaseDelay());
   }
+}
+
+void NexusBackgroundPanelHost::StartParkedRelease(base::TimeDelta delay) {
+  parked_release_timer_.Start(
+      FROM_HERE, delay,
+      base::BindOnce(&NexusBackgroundPanelHost::ReleaseIdleParkedPage,
+                     base::Unretained(this)));
 }
 
 void NexusBackgroundPanelHost::ReleaseIdleParkedPage() {
   if (!IsParkedPageIdle()) {
     return;
   }
-  // Audio reports no state change here: look again after another delay.
+  // Audio reports no state change here: look again later.
   if (IsParkedPageAudible()) {
-    UpdateParkedRelease();
+    StartParkedRelease(
+        std::max(ParkedUiReleaseDelay(), kAudibleRecheckDelay));
     return;
   }
   DropParked();

@@ -467,18 +467,15 @@ TEST_F(NexusBackgroundPanelHostTest, ParkedPageWorkersCountOnlyTheGuests) {
   host()->Shutdown();
 }
 
-// A parked page that stays idle for the release delay is destroyed; the
-// runtime host page is not. (P-2)
-TEST_F(NexusBackgroundPanelHostTest, IdleParkedPageIsReleasedAfterTheDelay) {
+// An idle parked page is destroyed as soon as it is parked; the runtime host
+// page is not. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, IdleParkedPageIsReleasedAtOnce) {
   ASSERT_TRUE(host());
   StartLiveRuntime();
   content::WebContents* runtime = host()->runtime_host_for_testing();
   host()->Park(MakeContents());
-  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
 
-  task_environment()->FastForwardBy(delay - base::Seconds(1));
-  EXPECT_TRUE(host()->has_parked());
-  task_environment()->FastForwardBy(base::Seconds(1));
+  task_environment()->RunUntilIdle();
   EXPECT_FALSE(host()->has_parked());
   EXPECT_EQ(runtime, host()->runtime_host_for_testing());
   EXPECT_EQ(nullptr, host()->Take());
@@ -486,17 +483,15 @@ TEST_F(NexusBackgroundPanelHostTest, IdleParkedPageIsReleasedAfterTheDelay) {
 }
 
 // Without a live runtime host guest the parked page may carry the runtime, so
-// no delay runs; it starts when the runtime turns live. (P-2)
+// it is kept; it is destroyed once the runtime turns live. (P-2)
 TEST_F(NexusBackgroundPanelHostTest, ParkedPageWithoutALiveRuntimeIsKept) {
   ASSERT_TRUE(host());
   host()->Park(MakeContents());
-  task_environment()->FastForwardBy(
-      NexusBackgroundPanelHost::kParkedUiReleaseDelay * 3);
+  task_environment()->FastForwardBy(base::Minutes(5));
   EXPECT_TRUE(host()->has_parked());
 
   StartLiveRuntime();
-  task_environment()->FastForwardBy(
-      NexusBackgroundPanelHost::kParkedUiReleaseDelay);
+  task_environment()->RunUntilIdle();
   EXPECT_FALSE(host()->has_parked());
   host()->Shutdown();
 }
@@ -511,16 +506,15 @@ TEST_F(NexusBackgroundPanelHostTest, FailedRuntimeLoadKeepsTheParkedPage) {
   guest->GetController().GetLastCommittedEntry()->SetHttpStatusCode(503);
   host()->Park(MakeContents());
 
-  task_environment()->FastForwardBy(
-      NexusBackgroundPanelHost::kParkedUiReleaseDelay * 3);
+  task_environment()->FastForwardBy(base::Minutes(5));
   EXPECT_TRUE(host()->has_parked());
   EXPECT_FALSE(host()->runtime_host_has_guest());
   host()->Shutdown();
 }
 
-// A worker in the parked page cancels the delay, and its end starts a whole
-// new one. (P-2)
-TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageRestartsTheDelay) {
+// A worker in the parked page (an import, unsaved work) keeps it, and the
+// page is destroyed when the last one ends. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageKeepsIt) {
   ASSERT_TRUE(host());
   StartLiveRuntime();
   std::unique_ptr<content::WebContents> contents = MakeContents();
@@ -531,37 +525,29 @@ TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageRestartsTheDelay) {
   ASSERT_TRUE(workers);
   const content::GlobalRenderFrameHostId frame =
       raw->GetInnerWebContents().front()->GetPrimaryMainFrame()->GetGlobalId();
-  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
 
   const blink::DedicatedWorkerToken worker;
   workers->OnWorkerCreated(worker, content::ChildProcessId(), url::Origin(),
                            frame);
-  task_environment()->FastForwardBy(delay * 3);
+  task_environment()->FastForwardBy(base::Minutes(5));
   EXPECT_TRUE(host()->has_parked());
 
   workers->OnBeforeWorkerDestroyed(worker, frame);
-  task_environment()->FastForwardBy(delay - base::Seconds(1));
-  EXPECT_TRUE(host()->has_parked());
-  task_environment()->FastForwardBy(base::Seconds(1));
+  task_environment()->RunUntilIdle();
   EXPECT_FALSE(host()->has_parked());
   host()->Shutdown();
 }
 
-// A page taken back before the delay ends is kept, and parking it again
-// starts a whole new delay.
+// A page taken back before its release runs is kept by the new window.
 TEST_F(NexusBackgroundPanelHostTest, TakingThePageBackCancelsTheRelease) {
   ASSERT_TRUE(host());
   StartLiveRuntime();
   host()->Park(MakeContents());
-  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
-  task_environment()->FastForwardBy(delay - base::Seconds(1));
   std::unique_ptr<content::WebContents> taken = host()->Take();
   ASSERT_TRUE(taken);
-  content::WebContents* raw = taken.get();
-
-  host()->Park(std::move(taken));
-  task_environment()->FastForwardBy(delay - base::Seconds(1));
-  EXPECT_EQ(raw, host()->parked_for_testing());
+  task_environment()->RunUntilIdle();
+  EXPECT_FALSE(host()->has_parked());
+  EXPECT_TRUE(taken);
   host()->Shutdown();
 }
 
@@ -576,12 +562,13 @@ TEST_F(NexusBackgroundPanelHostTest, AudibleParkedPageIsKept) {
       raw->GetInnerWebContents().front());
   guest->SetIsCurrentlyAudible(true);
   host()->Park(std::move(contents));
-  const base::TimeDelta delay = NexusBackgroundPanelHost::kParkedUiReleaseDelay;
+  const base::TimeDelta recheck =
+      NexusBackgroundPanelHost::kAudibleRecheckDelay;
 
-  task_environment()->FastForwardBy(delay * 3);
+  task_environment()->FastForwardBy(recheck * 3);
   EXPECT_TRUE(host()->has_parked());
   guest->SetIsCurrentlyAudible(false);
-  task_environment()->FastForwardBy(delay);
+  task_environment()->FastForwardBy(recheck);
   EXPECT_FALSE(host()->has_parked());
   host()->Shutdown();
 }

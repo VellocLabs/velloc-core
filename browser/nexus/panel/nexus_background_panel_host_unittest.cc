@@ -8,6 +8,9 @@
 #include <optional>
 
 #include "base/test/bind.h"
+#include "base/test/scoped_command_line.h"
+#include "base/test/task_environment.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
@@ -18,6 +21,8 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/test/mock_render_process_host.h"
@@ -36,6 +41,22 @@ namespace {
 
 class NexusBackgroundPanelHostTest : public ChromeRenderViewHostTestHarness {
  protected:
+  NexusBackgroundPanelHostTest()
+      : ChromeRenderViewHostTestHarness(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
+  // Starts the runtime host page and loads its guest, so a parked page with
+  // no worker is idle.
+  void StartLiveRuntime() {
+    host()->set_runtime_host_url_for_testing(GURL("about:blank"));
+    host()->set_runtime_host_reload_enabled_for_testing(false);
+    host()->StartRuntimeHost();
+    AttachGuest(host()->runtime_host_for_testing());
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(
+        host()->runtime_host_for_testing()->GetInnerWebContents().front(),
+        GURL("https://runtime.test/"));
+  }
+
   TestingProfile::TestingFactories GetTestingFactories() const override {
     return test::GlicDisablingTestingFactories();
   }
@@ -443,6 +464,137 @@ TEST_F(NexusBackgroundPanelHostTest, ParkedPageWorkersCountOnlyTheGuests) {
   workers->OnBeforeWorkerDestroyed(nested, from_guest);
   EXPECT_FALSE(workers->has_workers());
   EXPECT_EQ(2, changes);
+  host()->Shutdown();
+}
+
+// An idle parked page is destroyed as soon as it is parked; the runtime host
+// page is not. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, IdleParkedPageIsReleasedAtOnce) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  content::WebContents* runtime = host()->runtime_host_for_testing();
+  host()->Park(MakeContents());
+
+  task_environment()->RunUntilIdle();
+  EXPECT_FALSE(host()->has_parked());
+  EXPECT_EQ(runtime, host()->runtime_host_for_testing());
+  EXPECT_EQ(nullptr, host()->Take());
+  host()->Shutdown();
+}
+
+// Without a live runtime host guest the parked page may carry the runtime, so
+// it is kept; it is destroyed once the runtime turns live. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, ParkedPageWithoutALiveRuntimeIsKept) {
+  ASSERT_TRUE(host());
+  host()->Park(MakeContents());
+  task_environment()->FastForwardBy(base::Minutes(5));
+  EXPECT_TRUE(host()->has_parked());
+
+  StartLiveRuntime();
+  task_environment()->RunUntilIdle();
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+// A runtime host guest that only shows a failed load (here an HTTP error)
+// runs no runtime, so the parked page, which may then carry it, is kept. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, FailedRuntimeLoadKeepsTheParkedPage) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  content::WebContents* guest =
+      host()->runtime_host_for_testing()->GetInnerWebContents().front();
+  guest->GetController().GetLastCommittedEntry()->SetHttpStatusCode(503);
+  host()->Park(MakeContents());
+
+  task_environment()->FastForwardBy(base::Minutes(5));
+  EXPECT_TRUE(host()->has_parked());
+  EXPECT_FALSE(host()->runtime_host_has_guest());
+  host()->Shutdown();
+}
+
+// A worker in the parked page (an import, unsaved work) keeps it, and the
+// page is destroyed when the last one ends. (P-2)
+TEST_F(NexusBackgroundPanelHostTest, WorkerInTheParkedPageKeepsIt) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  std::unique_ptr<content::WebContents> contents = MakeContents();
+  content::WebContents* raw = contents.get();
+  AttachGuest(raw);
+  host()->Park(std::move(contents));
+  NexusParkedPageWorkers* workers = host()->parked_workers_for_testing();
+  ASSERT_TRUE(workers);
+  const content::GlobalRenderFrameHostId frame =
+      raw->GetInnerWebContents().front()->GetPrimaryMainFrame()->GetGlobalId();
+
+  const blink::DedicatedWorkerToken worker;
+  workers->OnWorkerCreated(worker, content::ChildProcessId(), url::Origin(),
+                           frame);
+  task_environment()->FastForwardBy(base::Minutes(5));
+  EXPECT_TRUE(host()->has_parked());
+
+  workers->OnBeforeWorkerDestroyed(worker, frame);
+  task_environment()->RunUntilIdle();
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+// A page taken back before its release runs is kept by the new window.
+TEST_F(NexusBackgroundPanelHostTest, TakingThePageBackCancelsTheRelease) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      kParkedUiReleaseDelaySwitch, "2000");
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  std::unique_ptr<content::WebContents> first = MakeContents();
+  content::WebContents* first_raw = first.get();
+  host()->Park(std::move(first));
+  task_environment()->FastForwardBy(base::Seconds(1));
+  std::unique_ptr<content::WebContents> taken = host()->Take();
+  EXPECT_EQ(taken.get(), first_raw);
+
+  // A page parked after the take gets a full delay of its own, not the rest
+  // of the cancelled one.
+  host()->Park(std::move(taken));
+  task_environment()->FastForwardBy(base::Milliseconds(1500));
+  EXPECT_TRUE(host()->has_parked());
+  task_environment()->FastForwardBy(base::Milliseconds(500));
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+// A page whose guest plays audio is kept until a delay ends with it silent.
+TEST_F(NexusBackgroundPanelHostTest, AudibleParkedPageIsKept) {
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  std::unique_ptr<content::WebContents> contents = MakeContents();
+  content::WebContents* raw = contents.get();
+  AttachGuest(raw);
+  content::WebContentsTester* guest = content::WebContentsTester::For(
+      raw->GetInnerWebContents().front());
+  guest->SetIsCurrentlyAudible(true);
+  host()->Park(std::move(contents));
+  const base::TimeDelta recheck =
+      NexusBackgroundPanelHost::kAudibleRecheckDelay;
+
+  task_environment()->FastForwardBy(recheck * 3);
+  EXPECT_TRUE(host()->has_parked());
+  guest->SetIsCurrentlyAudible(false);
+  task_environment()->FastForwardBy(recheck);
+  EXPECT_FALSE(host()->has_parked());
+  host()->Shutdown();
+}
+
+TEST_F(NexusBackgroundPanelHostTest, SwitchOverridesTheReleaseDelay) {
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitchASCII(
+      kParkedUiReleaseDelaySwitch, "2000");
+  ASSERT_TRUE(host());
+  StartLiveRuntime();
+  host()->Park(MakeContents());
+  task_environment()->FastForwardBy(base::Milliseconds(1999));
+  EXPECT_TRUE(host()->has_parked());
+  task_environment()->FastForwardBy(base::Milliseconds(1));
+  EXPECT_FALSE(host()->has_parked());
   host()->Shutdown();
 }
 

@@ -12,6 +12,8 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "components/keyed_service/content/browser_context_keyed_service_factory.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -29,12 +31,22 @@ namespace nexus {
 
 class NexusParkedPageWorkers;
 
+// Overrides, in milliseconds, how long a parked page stays idle before it is
+// destroyed (by default it is destroyed as soon as it is idle).
+inline constexpr char kParkedUiReleaseDelaySwitch[] =
+    "velloc-parked-ui-release-delay-ms";
+
 // Per-profile parking slot for the kNexus window's top-chrome WebContents. On
 // close with prefs::kBackgroundModeEnabled set, the window hands its contents
-// here instead of destroying them; the next kNexus window `Take()`s them back,
-// so the guest and its sessions survive. Holds a ScopedProfileKeepAlive so the
-// Profile is not unloaded under a parked page. Also owns the profile's runtime
-// host page and turns on the partition's two guest process groups.
+// here instead of destroying them; the next kNexus window `Take()`s them back.
+// A parked page that is idle (IsParkedAndIdle) and silent is destroyed at
+// once, ending its UI renderer; the sessions run on in the runtime host page,
+// and the next window loads a fresh page (P-2). A page that is not idle (no
+// loaded runtime host app, or a worker of its own, such as an import or
+// unsaved work) stays parked until it is. Holds a
+// ScopedProfileKeepAlive so the Profile is not unloaded under a parked page.
+// Also owns the profile's runtime host page and turns on the partition's two
+// guest process groups.
 class NexusBackgroundPanelHost : public KeyedService,
                                  public content::WebContentsObserver {
  public:
@@ -62,6 +74,10 @@ class NexusBackgroundPanelHost : public KeyedService,
   std::unique_ptr<content::WebContents> Take();
 
   bool has_parked() const { return parked_ != nullptr; }
+
+  static constexpr base::TimeDelta kParkedUiReleaseDelay = base::Seconds(0);
+  // How often an idle parked page that plays audio is looked at again.
+  static constexpr base::TimeDelta kAudibleRecheckDelay = base::Seconds(5);
 
   // The profile's runtime host page: a top-chrome page that no window ever
   // shows. Its one guest holds the runtime SharedWorker's process, so the
@@ -127,6 +143,15 @@ class NexusBackgroundPanelHost : public KeyedService,
 
   void DropParked();
   static void NotifyStateChanged();
+  // Whether the parked page is one no session needs; false with none parked.
+  bool IsParkedPageIdle() const;
+  // Whether the parked page or one of its guests is playing audio.
+  bool IsParkedPageAudible() const;
+  // Starts the release delay when the parked page turns idle, and cancels it
+  // when it stops being idle.
+  void UpdateParkedRelease();
+  void StartParkedRelease(base::TimeDelta delay);
+  void ReleaseIdleParkedPage();
 
   const raw_ptr<Profile> profile_;
   std::unique_ptr<content::WebContents> parked_;
@@ -137,6 +162,8 @@ class NexusBackgroundPanelHost : public KeyedService,
   std::unique_ptr<ScopedProfileKeepAlive> runtime_keep_alive_;
   GURL runtime_host_url_for_testing_;
   bool runtime_host_reload_enabled_ = true;
+  base::OneShotTimer parked_release_timer_;
+  base::CallbackListSubscription state_subscription_;
 };
 
 class NexusBackgroundPanelHostFactory

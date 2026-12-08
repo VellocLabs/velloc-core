@@ -8,6 +8,7 @@ import {test} from 'node:test';
 
 import {
   BUILD_TIME_MIN_VISIBLE_MS,
+  bootWelcomeIsQuiet,
   bootWaitNotice,
   guestHasAnswered,
   guestStageIsProgress,
@@ -60,4 +61,11 @@ test('a repeated guest stage is not boot progress; a new one is', () => {
   assert.equal(guestStageIsProgress('rendering', 'rendering'), false);
   assert.equal(guestStageIsProgress('rendering', 'sessions'), true);
   assert.equal(guestStageIsProgress('sessions', 'a-stage-of-a-newer-guest'), true);
+});
+
+test('the welcome is quiet only when the page joins a running runtime', () => {
+  assert.equal(bootWelcomeIsQuiet(true, false), true);
+  assert.equal(bootWelcomeIsQuiet(false, false), false);
+  assert.equal(bootWelcomeIsQuiet(false, true), false);
+  assert.equal(bootWelcomeIsQuiet(true, true), false);
 });

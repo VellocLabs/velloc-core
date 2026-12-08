@@ -154,6 +154,17 @@ TEST_F(NexusBackgroundPanelHostTest, NoServiceForOffTheRecordProfile) {
   EXPECT_EQ(nullptr, NexusBackgroundPanelHostFactory::GetForProfile(nullptr));
 }
 
+TEST_F(NexusBackgroundPanelHostTest, IfExistsLookupNeverCreatesTheService) {
+  EXPECT_EQ(nullptr,
+            NexusBackgroundPanelHostFactory::GetForProfileIfExists(nullptr));
+  EXPECT_EQ(nullptr,
+            NexusBackgroundPanelHostFactory::GetForProfileIfExists(profile()));
+  NexusBackgroundPanelHost* created = host();
+  ASSERT_TRUE(created);
+  EXPECT_EQ(created,
+            NexusBackgroundPanelHostFactory::GetForProfileIfExists(profile()));
+}
+
 // The runtime host page is one never-shown page per profile, started once
 // and gone when stopped.
 TEST_F(NexusBackgroundPanelHostTest, RuntimeHostStartsOnceAndStops) {

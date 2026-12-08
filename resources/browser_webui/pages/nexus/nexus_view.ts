@@ -20,11 +20,12 @@ import {sendWithPromise} from 'chrome://resources/js/cr.js';
 
 import './nexus_welcome.js';
 import './nexus_guest_recovery.js';
-import {isNexusFirstRun} from './nexus_shared.js';
+import {isNexusFirstRun, isNexusRuntimeRunning} from './nexus_shared.js';
 import {LOADING_STAGE_ORDER, type LoadingStage} from './nexus_welcome.js';
 import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
 import {
   bootWaitNotice,
+  bootWelcomeIsQuiet,
   guestHasAnswered,
   guestStageIsProgress,
   WELCOME_STALL_NOTICE_MS,
@@ -123,6 +124,10 @@ export class NexusViewElement extends CrLitElement {
   // The guest runtime has never finished booting on this profile. Read once:
   // a reload after the first successful boot reads false.
   private readonly firstRun_ = isNexusFirstRun();
+  // The page joins a runtime that already runs: the welcome is a plain
+  // surface and holds for no build time.
+  private readonly quietWelcome_ =
+      bootWelcomeIsQuiet(isNexusRuntimeRunning(), this.firstRun_);
   // Set FIRST_RUN_NOTE_DELAY_MS into a first run's welcome; passed down to
   // <nexus-welcome>, which then shows the patience note.
   private firstRunNoteShown_ = false;
@@ -459,8 +464,8 @@ export class NexusViewElement extends CrLitElement {
       return;
     }
     this.buildTime_ = payload.buildTime;
-    if (!this.bootWelcomeDismissed_ && this.buildTime_ &&
-        this.buildTimeShownAt_ === null) {
+    if (!this.bootWelcomeDismissed_ && !this.quietWelcome_ &&
+        this.buildTime_ && this.buildTimeShownAt_ === null) {
       this.buildTimeShownAt_ = performance.now();
     }
     // Only the overlay renders it, so a re-render after dismissal is wasted;
@@ -568,6 +573,7 @@ export class NexusViewElement extends CrLitElement {
             .loadingStage=${this.loadingStage_}
             .firstRunNote=${this.firstRunNoteShown_}
             .stalled=${this.welcomeStalled_}
+            .quiet=${this.quietWelcome_}
             @nexus-welcome-reload=${this.onRecoveryRetry_}></nexus-welcome>
       `}
       ${this.guestFailureUrl_ === null ? nothing : html`

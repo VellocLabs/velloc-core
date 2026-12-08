@@ -121,6 +121,18 @@ export function isNexusFirstRun(): boolean {
   }
 }
 
+// True when the runtime was already running as this page loaded (loadTimeData
+// `customBrowserNexusRuntimeRunning`, read once per page load): a window
+// opened again while its sessions ran on without one.
+export function isNexusRuntimeRunning(): boolean {
+  try {
+    return loadTimeData.valueExists('customBrowserNexusRuntimeRunning') &&
+        loadTimeData.getBoolean('customBrowserNexusRuntimeRunning');
+  } catch {
+    return false;
+  }
+}
+
 export function getStringF(
     key: string, fallback: string,
     ...replacements: Array<number|string>): string {

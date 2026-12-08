@@ -243,6 +243,10 @@ export class NexusWelcomeElement extends CrLitElement {
       position: relative;
     }
 
+    :host([quiet]) {
+      background: var(--app-active-tab-bg);
+    }
+
     @keyframes nexus-loading-flash {
       0%, 100% { opacity: 0.25; }
       50%      { opacity: 1; }
@@ -410,6 +414,23 @@ export class NexusWelcomeElement extends CrLitElement {
     this.requestUpdate();
   }
 
+  // Set by <nexus-view> when the page joins a runtime that already runs: the
+  // overlay is then a plain surface, with only the stalled notice if any.
+  private quiet_ = false;
+
+  get quiet(): boolean {
+    return this.quiet_;
+  }
+
+  set quiet(value: boolean) {
+    if (value === this.quiet_) {
+      return;
+    }
+    this.quiet_ = value;
+    this.toggleAttribute('quiet', value);
+    this.requestUpdate();
+  }
+
   private onReloadClick_() {
     this.dispatchEvent(new CustomEvent(
         'nexus-welcome-reload', {bubbles: true, composed: true}));
@@ -452,10 +473,24 @@ export class NexusWelcomeElement extends CrLitElement {
     // runtime segment is omitted until the async build time arrives; the
     // segments are dot-separated with a lighter middot.
     const segments = [clientText, runtimeText, loadingText].filter(Boolean);
-    return html`
+    const stalled = this.stalled_ ? html`
+        <div class="welcome-stalled" id="welcomeStalled" role="status">
+          <span>${getString('customBrowserNexusWelcomeStalled')}</span>
+          <button id="welcomeReload" @click=${this.onReloadClick_}>
+            ${getString('customBrowserNexusGuestRecoveryRetry')}
+          </button>
+        </div>
+      ` : nothing;
+    const status = html`
       <span class="visually-hidden" role="status" aria-busy="true">
-        Loading ${productName}
+        ${getString('customBrowserNexusWelcomeLoading')}
       </span>
+    `;
+    if (this.quiet_) {
+      return html`${status}${stalled}`;
+    }
+    return html`
+      ${status}
       <img class="welcome-logo"
           srcset="nexus_welcome_logo.png 1x,
                   nexus_welcome_logo@2x.png 2x"
@@ -468,14 +503,7 @@ export class NexusWelcomeElement extends CrLitElement {
             data-first-run-note=${this.firstRunNote_ ? 'shown' : 'hidden'}
             aria-live="polite">${subtitle}</div>
       </div>
-      ${this.stalled_ ? html`
-        <div class="welcome-stalled" id="welcomeStalled" role="status">
-          <span>${getString('customBrowserNexusWelcomeStalled')}</span>
-          <button id="welcomeReload" @click=${this.onReloadClick_}>
-            ${getString('customBrowserNexusGuestRecoveryRetry')}
-          </button>
-        </div>
-      ` : nothing}
+      ${stalled}
       <div class="welcome-footer">
         ${segments.map((seg, i) => html`${
             i > 0 ? html`<span class="sep"> · </span>` : ''}${seg}`)}

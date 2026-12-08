@@ -57,6 +57,17 @@ export function welcomeDismissDelayMs(
 }
 
 /**
+ * Whether the boot welcome is quiet: a plain surface with no greeting, footer
+ * or build-time hold. So it is when the page joins a runtime that already
+ * runs (a window opened again while its sessions ran on), where nothing boots
+ * and the page only has to draw. A first run is never quiet.
+ */
+export function bootWelcomeIsQuiet(
+    runtimeRunning: boolean, firstRun: boolean): boolean {
+  return runtimeRunning && !firstRun;
+}
+
+/**
  * Whether the runtime's `bye` to this panel means its shell signals will never
  * come on this load, so the welcome has nothing left to wait for: a protocol
  * version the runtime does not serve, a refused panel, or a runtime that did

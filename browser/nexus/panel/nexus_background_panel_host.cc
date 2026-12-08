@@ -418,6 +418,16 @@ NexusBackgroundPanelHost* NexusBackgroundPanelHostFactory::GetForProfile(
 }
 
 // static
+NexusBackgroundPanelHost*
+NexusBackgroundPanelHostFactory::GetForProfileIfExists(Profile* profile) {
+  if (!profile) {
+    return nullptr;
+  }
+  return static_cast<NexusBackgroundPanelHost*>(
+      GetInstance()->GetServiceForBrowserContext(profile, /*create=*/false));
+}
+
+// static
 NexusBackgroundPanelHostFactory*
 NexusBackgroundPanelHostFactory::GetInstance() {
   static base::NoDestructor<NexusBackgroundPanelHostFactory> instance;

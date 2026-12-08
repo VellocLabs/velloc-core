@@ -176,6 +176,8 @@ class NexusBackgroundPanelHostFactory
   // Null for a null profile, an off-the-record profile, or once the profile is
   // shutting down (no service is created then).
   static NexusBackgroundPanelHost* GetForProfile(Profile* profile);
+  // The profile's service only if it already exists; never creates one.
+  static NexusBackgroundPanelHost* GetForProfileIfExists(Profile* profile);
   static NexusBackgroundPanelHostFactory* GetInstance();
 
   NexusBackgroundPanelHostFactory(const NexusBackgroundPanelHostFactory&) =

@@ -224,6 +224,7 @@ Damit werden der gespeicherte Anbieter, der gespeicherte Endpunkt und die gespei
   <translation id="IDS_NEXUS_GUEST_OFFLINE_TITLE">Du bist offline</translation>
   <translation id="IDS_NEXUS_GUEST_OFFLINE_BODY"><ph name="PRODUCT_NAME"/> braucht zum Laden eine Internetverbindung. Sobald du wieder online bist, wird es automatisch erneut versucht.</translation>
   <translation id="IDS_NEXUS_WELCOME_FIRST_RUN_PATIENCE">Die erste Einrichtung kann einen Moment dauern.</translation>
+  <translation id="IDS_NEXUS_WELCOME_LOADING"><ph name="PRODUCT_NAME"/> wird geladen</translation>
   <translation id="IDS_NEXUS_WELCOME_STALLED">Das dauert länger als üblich. Du kannst weiter warten oder es erneut versuchen.</translation>
   <translation id="IDS_SINGLE_WEB_ADDRESS_LABEL">Seitenadresse</translation>
   <translation id="IDS_NEXUS_TRAY_SHOW_APP">App anzeigen</translation>

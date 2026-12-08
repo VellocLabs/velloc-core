@@ -28,6 +28,7 @@
 #include "content/public/common/url_constants.h"
 #include "custom_browser/browser/nexus/nexus_guest_config.h"
 #include "custom_browser/browser/nexus/nexus_webui_config.h"
+#include "custom_browser/browser/nexus/panel/nexus_background_panel_host.h"
 #include "custom_browser/browser/nexus/settings/nexus_settings_handler.h"
 #include "custom_browser/common/branding_constants.h"
 #include "custom_browser/common/product_version.h"
@@ -71,6 +72,10 @@ void AddNexusStrings(content::WebUIDataSource* html_source) {
       "customBrowserNexusOllamaNote",
       l10n_util::GetStringFUTF16(IDS_NEXUS_SETTINGS_OLLAMA_NOTE,
                                  product_long_name));
+  // <nexus-welcome>'s screen-reader status (pages/nexus/nexus_welcome.ts).
+  html_source->AddString(
+      "customBrowserNexusWelcomeLoading",
+      l10n_util::GetStringFUTF16(IDS_NEXUS_WELCOME_LOADING, product_name));
   // <nexus-guest-recovery> (pages/nexus/nexus_guest_recovery.ts).
   html_source->AddString(
       "customBrowserNexusGuestRecoveryTitle",
@@ -260,6 +265,15 @@ CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
   // first-run patience note and the guest's ready signal records the boot.
   html_source->AddBoolean("customBrowserNexusFirstRun",
                           nexus::IsNexusRuntimeFirstRun(profile));
+  // Read by <nexus-view> at boot: the runtime already runs in the profile's
+  // runtime host page, so this page only joins it and its boot overlay is
+  // the plain one (never on a first run). A lookup only: a page of a profile
+  // with no Nexus window must not create the service.
+  auto* background_host =
+      nexus::NexusBackgroundPanelHostFactory::GetForProfileIfExists(profile);
+  html_source->AddBoolean(
+      "customBrowserNexusRuntimeRunning",
+      background_host && background_host->runtime_host_has_guest());
 
   // Boot-welcome product logo: the unscaled product_logo_*.png resources are
   // not served by chrome://theme/, so expose them under stable WebUI paths.

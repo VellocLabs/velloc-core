@@ -72,9 +72,14 @@ class BrowserTool : public ToolBase, public JsDialogWatcher::Delegate {
 
   // Stops the per-session actor task, clears the node registry and drops the
   // turn's capture holds. Idempotent.
-  // Does not close tabs: `~BrowserTool` does, when the session is erased or the
-  // adapter dies.
+  // Does not close tabs: `~BrowserTool` does, unless KeepSessionTabsOnDestroy
+  // ran first.
   void OnStop(OnStopReason reason) override;
+
+  // The session outlives this tool (its connection is closing): drops the
+  // capture holds and bookkeeping now, and `~BrowserTool` leaves the tabs
+  // open. They stay tagged, so the session's next BrowserTool finds them.
+  void KeepSessionTabsOnDestroy();
 
   // Tab bookkeeping API: binds created tabs to this session and lets the
   // browser_tool_internal.h helpers enumerate session tabs and the work tab.
@@ -479,6 +484,7 @@ class BrowserTool : public ToolBase, public JsDialogWatcher::Delegate {
   // dispatches against a tab.
   base::flat_set<tabs::TabHandle> session_tabs_;
   tabs::TabHandle last_work_tab_;
+  bool keep_tabs_on_destroy_ = false;
 
   // Takes the capture hold on `handle` if it has none and the tab is alive.
   void TakeCaptureHold(tabs::TabHandle handle);

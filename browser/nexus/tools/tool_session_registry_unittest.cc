@@ -149,9 +149,70 @@ TEST(ToolSessionRegistryTest, StopErasesOnlyADeletedSession) {
   registry.OnSessionStopped("s1", OnStopReason::kSessionDeleted);
   EXPECT_FALSE(registry.HasSession("s1"));
 
-  // Unknown keys are a no-op.
+  // Unknown keys leave nothing behind.
+  registry.OnSessionStopped("never", OnStopReason::kUserStopped);
   registry.OnSessionStopped("never", OnStopReason::kSessionDeleted);
   EXPECT_EQ(0u, registry.session_count());
+}
+
+TEST(ToolSessionRegistryTest, ACallIsLiveUntilItIsAnswered) {
+  content::BrowserTaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath file = temp_dir.GetPath().AppendASCII("notes.txt");
+  ASSERT_TRUE(base::WriteFile(file, "alpha"));
+
+  RecordingDelegate delegate;
+  ToolSessionRegistry registry(/*profile=*/nullptr);
+  NexusFilesBridgeAdapter files(&delegate, &registry);
+  int changes = 0;
+  registry.set_live_turn_changed(
+      base::BindLambdaForTesting([&changes] { ++changes; }));
+
+  ToolSession& parked = registry.GetOrCreateSession("s1");
+  EXPECT_FALSE(registry.HasLiveTurn()) << "a session alone is no turn";
+  base::WaitableEvent release;
+  parked.blocking_runner()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&release] {
+        base::ScopedAllowBaseSyncPrimitivesForTesting allow_wait;
+        release.Wait();
+      }));
+
+  DispatchRead(files, file, Context("s1"), "r1");
+  EXPECT_TRUE(registry.HasLiveTurn()) << "the read is in flight";
+  EXPECT_EQ(1, changes);
+
+  release.Signal();
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(1, delegate.success_count);
+  EXPECT_FALSE(registry.HasLiveTurn())
+      << "an answered call outside a browser turn holds nothing";
+  EXPECT_EQ(2, changes);
+}
+
+TEST(ToolSessionRegistryTest, ABrowserTurnIsLiveUntilItsStop) {
+  content::BrowserTaskEnvironment task_environment;
+  ToolSessionRegistry registry(/*profile=*/nullptr);
+  int changes = 0;
+  registry.set_live_turn_changed(
+      base::BindLambdaForTesting([&changes] { ++changes; }));
+
+  registry.BeginBrowserTurn("s1");
+  registry.BeginBrowserTurn("s2");
+  EXPECT_TRUE(registry.HasLiveTurn());
+  EXPECT_EQ(1, changes);
+
+  registry.OnSessionStopped("s1", OnStopReason::kCompleted);
+  EXPECT_TRUE(registry.HasLiveTurn()) << "s2's turn still runs";
+  registry.OnSessionStopped("s2", OnStopReason::kUserStopped);
+  EXPECT_FALSE(registry.HasLiveTurn());
+  EXPECT_EQ(2, changes);
+
+  registry.BeginBrowserTurn("s1");
+  registry.OnConnectionClosed();
+  EXPECT_FALSE(registry.HasLiveTurn())
+      << "no stop arrives on a closed connection";
+  EXPECT_EQ(4, changes);
 }
 
 }  // namespace

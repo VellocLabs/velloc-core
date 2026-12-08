@@ -3,6 +3,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -22,7 +23,9 @@ namespace nexus {
 class NexusBridgeCapabilityHandler;
 
 // The per-connection table of host tool sessions, keyed by the runtime's
-// session id and erased only when the runtime deletes the session. `Run` is
+// session id and erased only when the runtime deletes the session. A
+// session's tabs belong to the session, not to the connection: they are
+// found by their session tag and outlive this registry (F-21). `Run` is
 // the one path from a host tool call to a bridge response: resolve the
 // session, install the progress sink, wrap in agent-meta, answer.
 class ToolSessionRegistry {
@@ -41,9 +44,28 @@ class ToolSessionRegistry {
   bool HasSession(const std::string& session_key) const;
   size_t session_count() const { return sessions_.size(); }
 
-  // Stops the session's tools. The session is erased only for
-  // kSessionDeleted; every other reason keeps it warm for the next turn.
+  // Stops the session's tools and ends its live turn. The session is erased
+  // only for kSessionDeleted, which also closes its tabs when this registry
+  // never held the session; every other reason keeps it warm for the next
+  // turn.
   void OnSessionStopped(std::string session_key, OnStopReason reason);
+
+  // Whether this connection carries live agent work (F-21): a host tool call
+  // not yet answered or dropped, or a session's browser turn, from its first
+  // `browser` call to its stop. Browser state (observed element indexes, the
+  // actor task) cannot move to another connection mid-turn.
+  bool HasLiveTurn() const {
+    return in_flight_calls_ > 0 || !browser_turns_.empty();
+  }
+  // Runs on every HasLiveTurn() flip. Not run from the destructor.
+  void set_live_turn_changed(base::RepeatingClosure callback) {
+    live_turn_changed_ = std::move(callback);
+  }
+  // Marks `session_key`'s browser turn live; `Run` calls it for every
+  // `browser` call.
+  void BeginBrowserTurn(const std::string& session_key);
+  // The connection closed: no stop for its turns will arrive here.
+  void OnConnectionClosed();
 
   // Runs one host tool call for the frame `handler` is currently serving
   // (NexusBridgeCapabilityHandler::current_request()). `capability` /
@@ -59,6 +81,14 @@ class ToolSessionRegistry {
  private:
   raw_ptr<Profile> profile_;
   std::map<std::string, std::unique_ptr<ToolSession>> sessions_;
+  // Runs `change` and reports a HasLiveTurn() flip.
+  template <typename Change>
+  void ChangeLiveTurn(Change change);
+  void OnCallFinished();
+
+  int in_flight_calls_ = 0;
+  std::set<std::string> browser_turns_;
+  base::RepeatingClosure live_turn_changed_;
   base::WeakPtrFactory<ToolSessionRegistry> weak_ptr_factory_{this};
 };
 

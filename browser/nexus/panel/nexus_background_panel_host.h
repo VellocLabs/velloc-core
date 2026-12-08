@@ -30,6 +30,7 @@ class WebContents;
 namespace nexus {
 
 class NexusParkedPageWorkers;
+class PageTurnHold;
 
 // Overrides, in milliseconds, how long a parked page stays idle before it is
 // destroyed (by default it is destroyed as soon as it is idle).
@@ -42,8 +43,9 @@ inline constexpr char kParkedUiReleaseDelaySwitch[] =
 // A parked page that is idle (IsParkedAndIdle) and silent is destroyed at
 // once, ending its UI renderer; the sessions run on in the runtime host page,
 // and the next window loads a fresh page (P-2). A page that is not idle (no
-// loaded runtime host app, or a worker of its own, such as an import or
-// unsaved work) stays parked until it is. Holds a
+// loaded runtime host app, a worker of its own, such as an import or unsaved
+// work, or a live turn on its own bridge ports, PageTurnHold) stays parked
+// until it is. Holds a
 // ScopedProfileKeepAlive so the Profile is not unloaded under a parked page.
 // Also owns the profile's runtime host page and turns on the partition's two
 // guest process groups.
@@ -139,6 +141,8 @@ class NexusBackgroundPanelHost : public KeyedService,
       base::TerminationStatus status) override;
 
  private:
+  friend class PageTurnHold;
+
   class RuntimeHostObserver;
 
   void DropParked();

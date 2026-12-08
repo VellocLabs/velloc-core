@@ -365,6 +365,9 @@ void NexusBridgePortService::NotifyConnectionClosed() {
       handler->OnBridgeConnectionClosed();
     }
   }
+  if (tool_sessions_) {
+    tool_sessions_->OnConnectionClosed();
+  }
 }
 
 void NexusBridgePortService::NotifyConnectionOpened() {

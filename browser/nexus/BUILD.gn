@@ -957,6 +957,7 @@ source_set("bridge") {
 
   deps = [
     "//custom_browser/browser/nexus/boot_bundle",
+    "//custom_browser/browser/nexus/panel:background_panel_host",
 
     # Reads the `separate window` tab-hosting pref so RunCreateTabAction can
     # target/create the dedicated agent window.

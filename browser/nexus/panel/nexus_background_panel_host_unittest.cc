@@ -31,6 +31,7 @@
 #include "content/public/test/web_contents_tester.h"
 #include "custom_browser/browser/nexus/nexus_test_support.h"
 #include "custom_browser/browser/nexus/panel/nexus_app_page_frame_guard.h"
+#include "custom_browser/browser/nexus/panel/nexus_page_turn_hold.h"
 #include "custom_browser/browser/nexus/panel/nexus_parked_page_workers.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
 #include "net/base/net_errors.h"
@@ -312,6 +313,44 @@ TEST_F(NexusBackgroundPanelHostTest, HostGuestLoadingAgainIsNotIdle) {
   reload->Fail(net::ERR_ABORTED);
   EXPECT_GT(changes, before_end);
   EXPECT_TRUE(NexusBackgroundPanelHost::IsParkedAndIdle(raw));
+  host()->Shutdown();
+}
+
+TEST_F(NexusBackgroundPanelHostTest, ALiveTurnOnThePageKeepsItParked) {
+  ASSERT_TRUE(host());
+  std::unique_ptr<content::WebContents> contents = MakeContents();
+  content::WebContents* raw = contents.get();
+  host()->Park(std::move(contents));
+  host()->set_runtime_host_url_for_testing(GURL("about:blank"));
+  host()->set_runtime_host_reload_enabled_for_testing(false);
+  host()->StartRuntimeHost();
+  AttachGuest(host()->runtime_host_for_testing());
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      host()->runtime_host_for_testing()->GetInnerWebContents().front(),
+      GURL("https://runtime.test/"));
+  ASSERT_TRUE(NexusBackgroundPanelHost::IsParkedAndIdle(raw));
+
+  int changes = 0;
+  base::CallbackListSubscription subscription =
+      NexusBackgroundPanelHost::AddStateChangedCallback(
+          base::BindRepeating([](int* count) { ++*count; }, &changes));
+  const int page_bridge = 0;
+  const int worker_bridge = 0;
+  PageTurnHold::Set(raw, &page_bridge, true);
+  EXPECT_EQ(1, changes);
+  EXPECT_FALSE(NexusBackgroundPanelHost::IsParkedAndIdle(raw));
+  PageTurnHold::Set(raw, &worker_bridge, true);
+  PageTurnHold::Set(raw, &page_bridge, false);
+  EXPECT_FALSE(NexusBackgroundPanelHost::IsParkedAndIdle(raw))
+      << "one holder still has a live turn";
+  PageTurnHold::Set(raw, &worker_bridge, false);
+  EXPECT_TRUE(NexusBackgroundPanelHost::IsParkedAndIdle(raw));
+  EXPECT_EQ(4, changes);
+
+  // A turn on another page, the runtime host's, holds nothing here.
+  PageTurnHold::Set(host()->runtime_host_for_testing(), &page_bridge, true);
+  EXPECT_TRUE(NexusBackgroundPanelHost::IsParkedAndIdle(raw));
+  PageTurnHold::Set(host()->runtime_host_for_testing(), &page_bridge, false);
   host()->Shutdown();
 }
 

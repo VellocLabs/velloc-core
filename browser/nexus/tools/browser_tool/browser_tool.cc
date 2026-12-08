@@ -63,12 +63,14 @@ BrowserTool::~BrowserTool() {
   // 1) Final OnStop pass — idempotent, stops the actor task and clears
   //    the node registry if they survived prior OnStop calls.
   OnStop(OnStopReason::kDestructor);
-  // 2) Tab teardown lives in the destructor — fires for kSessionDeleted
-  //    (ToolSessionRegistry erases the session), the ~ToolSessionRegistry cascade
-  //    (panel close / port-service teardown), and any other path that
-  //    destroys the ToolSession. "Tabs close with the panel" is the
-  //    chosen UX.
-  CloseAllSessionTabsOnDestroy();
+  // 2) Tab teardown lives in the destructor: it fires when the session is
+  //    deleted (ToolSessionRegistry erases it) and when its connection closes
+  //    with no runtime host page left to carry the session. A connection that
+  //    closes while the session lives on keeps the tabs
+  //    (KeepSessionTabsOnDestroy).
+  if (!keep_tabs_on_destroy_) {
+    CloseAllSessionTabsOnDestroy();
+  }
 }
 
 void BrowserTool::OnStop(OnStopReason reason) {

@@ -13,6 +13,7 @@ class Profile;
 
 namespace content {
 class RenderFrameHost;
+class WebContents;
 }
 
 namespace nexus {
@@ -59,10 +60,17 @@ class NexusBridgeBootstrapHost : public mojom::NexusBridgeBootstrap {
   // cached) in between.
   void PostBootstrap();
 
+  // Watches the guest bridges' tool sessions and marks the page while either
+  // carries a live turn (PageTurnHold).
+  void WatchLiveTurns(NexusBridgePortService& bridge);
+  void UpdatePageTurnHold();
+
   // The document this host was bound for. Every entry point resolves it
   // afresh: the receiver that owns this host outlives the frame, so a raw
   // RenderFrameHost pointer could dangle.
   content::WeakDocumentPtr document_;
+  // The page the bootstrapped frame belongs to, for PageTurnHold.
+  base::WeakPtr<content::WebContents> page_;
   raw_ptr<Profile> profile_;
   // The host probe's answer; valid once `host_probed_`.
   NexusHostFeatures features_;

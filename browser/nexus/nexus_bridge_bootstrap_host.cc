@@ -17,6 +17,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/message_port_provider.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 #include "custom_browser/browser/nexus/api/fs/nexus_fs_host.h"
 #include "custom_browser/browser/nexus/api/shell/host_shell.h"
 #include "custom_browser/browser/nexus/managed_settings_dir.h"
@@ -24,6 +25,8 @@
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
 #include "custom_browser/browser/nexus/nexus_browser_tools_config.h"
 #include "custom_browser/browser/nexus/nexus_host_manifest.h"
+#include "custom_browser/browser/nexus/panel/nexus_page_turn_hold.h"
+#include "custom_browser/browser/nexus/tools/tool_session_registry.h"
 #include "custom_browser/common/product_version.h"
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
 #include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
@@ -107,7 +110,11 @@ BootstrapProbe ProbeForBootstrap(base::FilePath cwd) {
 NexusBridgeBootstrapHost::NexusBridgeBootstrapHost(
     content::RenderFrameHost* render_frame_host,
     Profile* profile)
-    : document_(render_frame_host->GetWeakDocumentPtr()), profile_(profile) {
+    : document_(render_frame_host->GetWeakDocumentPtr()),
+      page_(content::WebContents::FromRenderFrameHost(render_frame_host)
+                ->GetOutermostWebContents()
+                ->GetWeakPtr()),
+      profile_(profile) {
   // Started here, not in GuestReady, so the probe runs while the guest
   // document loads and the bootstrap rarely has to wait for it.
   base::ThreadPool::PostTaskAndReplyWithResult(
@@ -124,7 +131,26 @@ NexusBridgeBootstrapHost::NexusBridgeBootstrapHost(
           weak_factory_.GetWeakPtr()));
 }
 
-NexusBridgeBootstrapHost::~NexusBridgeBootstrapHost() = default;
+NexusBridgeBootstrapHost::~NexusBridgeBootstrapHost() {
+  PageTurnHold::Set(page_.get(), this, false);
+}
+
+void NexusBridgeBootstrapHost::WatchLiveTurns(NexusBridgePortService& bridge) {
+  if (ToolSessionRegistry* sessions = bridge.tool_sessions()) {
+    sessions->set_live_turn_changed(
+        base::BindRepeating(&NexusBridgeBootstrapHost::UpdatePageTurnHold,
+                            weak_factory_.GetWeakPtr()));
+  }
+}
+
+void NexusBridgeBootstrapHost::UpdatePageTurnHold() {
+  bool live = false;
+  for (NexusBridgePortService* bridge : {page_bridge_.get(), worker_bridge_.get()}) {
+    ToolSessionRegistry* sessions = bridge ? bridge->tool_sessions() : nullptr;
+    live = live || (sessions && sessions->HasLiveTurn());
+  }
+  PageTurnHold::Set(page_.get(), this, live);
+}
 
 content::RenderFrameHost* NexusBridgeBootstrapHost::ActiveFrame() const {
   // A document in the back-forward cache is still a live frame, but not the
@@ -181,9 +207,11 @@ void NexusBridgeBootstrapHost::PostBootstrap() {
       << " new_worker_bridge=" << !worker_bridge_;
   if (!page_bridge_) {
     page_bridge_ = std::make_unique<NexusBridgePortService>(profile_);
+    WatchLiveTurns(*page_bridge_);
   }
   if (!worker_bridge_) {
     worker_bridge_ = std::make_unique<NexusBridgePortService>(profile_);
+    WatchLiveTurns(*worker_bridge_);
   }
 
   blink::MessagePortDescriptor page_port = page_bridge_->CreatePortPair();

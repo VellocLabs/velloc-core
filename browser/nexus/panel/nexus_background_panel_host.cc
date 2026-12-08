@@ -31,6 +31,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
+#include "custom_browser/browser/nexus/panel/nexus_page_turn_hold.h"
 #include "custom_browser/browser/nexus/panel/nexus_parked_page_workers.h"
 #include "custom_browser/chromium_hooks/nexus_guest_groups.h"
 #include "custom_browser/common/url_constants.h"
@@ -286,7 +287,8 @@ bool NexusBackgroundPanelHost::IsParkedAndIdle(
 
 bool NexusBackgroundPanelHost::IsParkedPageIdle() const {
   return parked_ && runtime_host_has_guest() && parked_workers_ &&
-         !parked_workers_->has_workers();
+         !parked_workers_->has_workers() &&
+         !PageTurnHold::IsHeld(parked_.get());
 }
 
 bool NexusBackgroundPanelHost::IsParkedPageAudible() const {

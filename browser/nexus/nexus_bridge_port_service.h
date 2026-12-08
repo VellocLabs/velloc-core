@@ -90,6 +90,9 @@ class NexusBridgePortService : public NexusBridgeResponseDelegate {
   // receiving messages.
   bool IsConnected() const;
 
+  // The host tool sessions behind this port; null in `kPanel` mode.
+  ToolSessionRegistry* tool_sessions() { return tool_sessions_.get(); }
+
   void SendSuccessResponse(const std::string& id,
                            const base::DictValue& route,
                            base::Value result) override;

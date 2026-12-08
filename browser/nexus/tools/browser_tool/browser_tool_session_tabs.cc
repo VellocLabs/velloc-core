@@ -193,6 +193,12 @@ std::vector<tabs::TabHandle> BrowserTool::CollectSessionTabs() const {
   return out;
 }
 
+void BrowserTool::KeepSessionTabsOnDestroy() {
+  keep_tabs_on_destroy_ = true;
+  session_tab_capture_holds_.clear();
+  session_tabs_.clear();
+}
+
 void BrowserTool::CloseAllSessionTabsOnDestroy() {
   if (!::nexus::features::IsSessionScopedTabsEnabled() ||
       GetSessionKey().empty()) {

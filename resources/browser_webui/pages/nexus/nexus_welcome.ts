@@ -483,6 +483,8 @@ export class NexusWelcomeElement extends CrLitElement {
     img.style.left = `${-box.left}px`;
     img.style.top = `${-box.top}px`;
     this.lastFrame_ = 'shown';
+    this.dispatchEvent(new CustomEvent(
+        'nexus-last-frame-shown', {bubbles: true, composed: true}));
     window.addEventListener('resize', this.onWindowResize_);
     this.lastFrameTimer_ =
         setTimeout(() => this.dropLastFrame_(), LAST_FRAME_MAX_MS);

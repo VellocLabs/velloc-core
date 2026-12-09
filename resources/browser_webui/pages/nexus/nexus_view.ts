@@ -128,6 +128,11 @@ export class NexusViewElement extends CrLitElement {
   // surface and holds for no build time.
   private readonly quietWelcome_ =
       bootWelcomeIsQuiet(isNexusRuntimeRunning(), this.firstRun_);
+  // The overlay drew the last window's frame: the host keeps the mark
+  // (`last-frame-drawn`) after the overlay is gone.
+  private onLastFrameShown_() {
+    this.toggleAttribute('last-frame-drawn', true);
+  }
   // Set FIRST_RUN_NOTE_DELAY_MS into a first run's welcome; passed down to
   // <nexus-welcome>, which then shows the patience note.
   private firstRunNoteShown_ = false;
@@ -574,6 +579,7 @@ export class NexusViewElement extends CrLitElement {
             .firstRunNote=${this.firstRunNoteShown_}
             .stalled=${this.welcomeStalled_}
             .quiet=${this.quietWelcome_}
+            @nexus-last-frame-shown=${this.onLastFrameShown_}
             @nexus-welcome-reload=${this.onRecoveryRetry_}></nexus-welcome>
       `}
       ${this.guestFailureUrl_ === null ? nothing : html`

@@ -4,6 +4,8 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/values.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_memory_purge_gate.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_render_cache_hooks.h"
@@ -176,6 +178,7 @@ base::DictValue BuildHostEnvironmentDict(
   SetIfKnown(dict, "appVersion", environment.app_version);
   SetIfKnown(dict, "hostName", environment.host_name);
   SetIfKnown(dict, "fontFamily", environment.font_family);
+  SetIfKnown(dict, "uiLanguage", environment.ui_language);
   base::DictValue shells;
   shells.Set("bash", environment.bash_available);
   shells.Set("powershell", environment.powershell_available);
@@ -191,6 +194,12 @@ NexusHostEnvironment::NexusHostEnvironment(const NexusHostEnvironment&) =
 NexusHostEnvironment& NexusHostEnvironment::operator=(
     const NexusHostEnvironment&) = default;
 NexusHostEnvironment::~NexusHostEnvironment() = default;
+
+std::string UiLanguageSubtag(std::string_view locale) {
+  return std::string(base::i18n::GetLanguageTagFromString(locale)
+                         .transform(&base::i18n::LanguageTag::language_subtag)
+                         .value_or(std::string_view()));
+}
 
 void ApplyCommandLineHostFeatures(bool release_build,
                                   const base::CommandLine& command_line,

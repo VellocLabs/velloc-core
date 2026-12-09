@@ -2,6 +2,7 @@
 #define CUSTOM_BROWSER_BROWSER_NEXUS_NEXUS_HOST_MANIFEST_H_
 
 #include <string>
+#include <string_view>
 
 #include "base/values.h"
 #include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
@@ -56,7 +57,13 @@ struct NexusHostEnvironment {
   std::string host_name;
   // The CSS font-family list Chrome's WebUI pages use for the UI locale.
   std::string font_family;
+  // The UI locale's language subtag, as chrome://settings' `<html lang>`.
+  std::string ui_language;
 };
+
+// The language subtag of `locale` ("zh-CN" -> "zh"), the value WebUI pages
+// put in `<html lang>`; empty when `locale` does not parse.
+std::string UiLanguageSubtag(std::string_view locale);
 
 // Sets the features the launch decides: `e2e_test_surfaces` on a release
 // build only with `kReleaseE2eSwitch`, on a debug build always.

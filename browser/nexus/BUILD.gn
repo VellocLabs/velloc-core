@@ -1024,6 +1024,7 @@ source_set("bridge") {
     ":session_tab_management",
     "mojom",
     "//base",
+    "//base:i18n",
 
     # NexusBridgePortService writes one audit line per request.
     "//custom_browser/log:bridge_audit_log",

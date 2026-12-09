@@ -61,6 +61,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   environment.app_version = "1.2.3.4";
   environment.host_name = "desk";
   environment.font_family = "system-ui, sans-serif";
+  environment.ui_language = "zh";
 
   const base::DictValue manifest = BuildNexusHostManifest(
       base::DictValue(), NexusHostFeatures(), &environment);
@@ -81,6 +82,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   EXPECT_EQ(text("appVersion"), "1.2.3.4");
   EXPECT_EQ(text("hostName"), "desk");
   EXPECT_EQ(text("fontFamily"), "system-ui, sans-serif");
+  EXPECT_EQ(text("uiLanguage"), "zh");
   const base::DictValue* shells = dict->FindDict("shells");
   ASSERT_TRUE(shells);
   EXPECT_EQ(shells->FindBool("bash"), true);
@@ -102,6 +104,7 @@ TEST(NexusHostManifestTest, HostEnvironmentOmitsUnknownFacts) {
   EXPECT_EQ(dict->Find("hostName"), nullptr);
   EXPECT_EQ(dict->Find("managedSettingsDir"), nullptr);
   EXPECT_EQ(dict->Find("fontFamily"), nullptr);
+  EXPECT_EQ(dict->Find("uiLanguage"), nullptr);
   EXPECT_NE(dict->FindString("platform"), nullptr);
   ASSERT_TRUE(dict->FindDict("shells"));
   EXPECT_EQ(dict->FindDict("shells")->FindBool("bash"), false);
@@ -127,5 +130,15 @@ TEST(NexusHostManifestTest, DebugBuildSetsE2eTestSurfacesWithoutTheSwitch) {
   EXPECT_TRUE(features.e2e_test_surfaces);
 }
 
+
+// The UI language is the locale's language subtag, as WebUI pages use it.
+TEST(NexusHostManifestTest, UiLanguageSubtagKeepsTheLanguageOnly) {
+  EXPECT_EQ(UiLanguageSubtag("zh-CN"), "zh");
+  EXPECT_EQ(UiLanguageSubtag("ja"), "ja");
+  EXPECT_EQ(UiLanguageSubtag("en-US"), "en");
+  EXPECT_EQ(UiLanguageSubtag(""), "");
+}
+
 }  // namespace
+
 }  // namespace nexus

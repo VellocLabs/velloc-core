@@ -5,9 +5,11 @@
 #include "custom_browser/browser/nexus/nexus_bridge_bootstrap_host.h"
 
 #include <memory>
+#include <string>
 
 #include "base/test/task_environment.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -101,6 +103,20 @@ TEST_F(NexusBridgeBootstrapHostTest, ProbeCarriesTheWebUIFontFamily) {
   ASSERT_TRUE(environment);
   EXPECT_FALSE(environment->font_family.empty());
   EXPECT_EQ(environment->font_family, webui::GetFontFamily());
+}
+
+// The manifest carries the UI locale's language, as chrome://settings' lang.
+TEST_F(NexusBridgeBootstrapHostTest, ProbeCarriesTheUiLanguage) {
+  TestingBrowserProcess* process = TestingBrowserProcess::GetGlobal();
+  const std::string previous_locale = process->GetApplicationLocale();
+  process->SetApplicationLocale("zh-CN");
+  std::unique_ptr<NexusBridgeBootstrapHost> host = MakeHost();
+  task_environment()->RunUntilIdle();
+  const NexusHostEnvironment* environment =
+      host->host_environment_for_testing();
+  ASSERT_TRUE(environment);
+  EXPECT_EQ(environment->ui_language, "zh");
+  process->SetApplicationLocale(previous_locale);
 }
 
 // A same-site navigation: the next document may reuse the RenderFrameHost.

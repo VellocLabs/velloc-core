@@ -14,6 +14,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/task/thread_pool.h"
 #include "base/values.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/message_port_provider.h"
 #include "content/public/browser/render_frame_host.h"
@@ -187,6 +188,8 @@ void NexusBridgeBootstrapHost::OnHostProbed(NexusHostFeatures features,
   environment_ = std::move(environment);
   // Read on the UI thread: it needs the ResourceBundle.
   environment_.font_family = webui::GetFontFamily();
+  environment_.ui_language = UiLanguageSubtag(
+      g_browser_process->GetApplicationLocale());
   host_probed_ = true;
   if (guest_waiting_) {
     guest_waiting_ = false;

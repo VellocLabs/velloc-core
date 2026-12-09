@@ -175,6 +175,7 @@ base::DictValue BuildHostEnvironmentDict(
   SetIfKnown(dict, "powershell", environment.powershell);
   SetIfKnown(dict, "appVersion", environment.app_version);
   SetIfKnown(dict, "hostName", environment.host_name);
+  SetIfKnown(dict, "fontFamily", environment.font_family);
   base::DictValue shells;
   shells.Set("bash", environment.bash_available);
   shells.Set("powershell", environment.powershell_available);

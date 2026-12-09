@@ -31,6 +31,7 @@
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
 #include "custom_browser/browser/nexus/nexus_release_e2e_switch.h"
 #include "net/base/network_interfaces.h"
+#include "ui/base/webui/web_ui_util.h"
 #include "url/origin.h"
 
 namespace nexus {
@@ -184,6 +185,8 @@ void NexusBridgeBootstrapHost::OnHostProbed(NexusHostFeatures features,
                                             NexusHostEnvironment environment) {
   features_ = features;
   environment_ = std::move(environment);
+  // Read on the UI thread: it needs the ResourceBundle.
+  environment_.font_family = webui::GetFontFamily();
   host_probed_ = true;
   if (guest_waiting_) {
     guest_waiting_ = false;

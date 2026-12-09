@@ -14,6 +14,7 @@
 #include "custom_browser/browser/nexus/api/llm/llm_broker_factory.h"
 #include "custom_browser/browser/nexus/nexus_test_support.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/webui/web_ui_util.h"
 #include "url/gurl.h"
 
 namespace nexus {
@@ -89,6 +90,17 @@ TEST_F(NexusBridgeBootstrapHostTest, ProbeGathersTheHostEnvironment) {
   // The profile directory is absolute, so the runtime cwd is known.
   EXPECT_EQ(environment->cwd,
             profile()->GetPath().DirName().DirName().AsUTF8Unsafe());
+}
+
+// The manifest carries the same font list Chrome's WebUI pages use.
+TEST_F(NexusBridgeBootstrapHostTest, ProbeCarriesTheWebUIFontFamily) {
+  std::unique_ptr<NexusBridgeBootstrapHost> host = MakeHost();
+  task_environment()->RunUntilIdle();
+  const NexusHostEnvironment* environment =
+      host->host_environment_for_testing();
+  ASSERT_TRUE(environment);
+  EXPECT_FALSE(environment->font_family.empty());
+  EXPECT_EQ(environment->font_family, webui::GetFontFamily());
 }
 
 // A same-site navigation: the next document may reuse the RenderFrameHost.

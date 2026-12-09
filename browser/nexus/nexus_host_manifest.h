@@ -54,6 +54,8 @@ struct NexusHostEnvironment {
   // The client's product version and the machine's name.
   std::string app_version;
   std::string host_name;
+  // The CSS font-family list Chrome's WebUI pages use for the UI locale.
+  std::string font_family;
 };
 
 // Sets the features the launch decides: `e2e_test_surfaces` on a release

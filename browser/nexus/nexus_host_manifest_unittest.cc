@@ -60,6 +60,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   environment.powershell_available = false;
   environment.app_version = "1.2.3.4";
   environment.host_name = "desk";
+  environment.font_family = "system-ui, sans-serif";
 
   const base::DictValue manifest = BuildNexusHostManifest(
       base::DictValue(), NexusHostFeatures(), &environment);
@@ -79,6 +80,7 @@ TEST(NexusHostManifestTest, HostEnvironmentCarriesEveryKnownFact) {
   EXPECT_EQ(text("powershell"), "pwsh");
   EXPECT_EQ(text("appVersion"), "1.2.3.4");
   EXPECT_EQ(text("hostName"), "desk");
+  EXPECT_EQ(text("fontFamily"), "system-ui, sans-serif");
   const base::DictValue* shells = dict->FindDict("shells");
   ASSERT_TRUE(shells);
   EXPECT_EQ(shells->FindBool("bash"), true);
@@ -99,6 +101,7 @@ TEST(NexusHostManifestTest, HostEnvironmentOmitsUnknownFacts) {
   EXPECT_EQ(dict->Find("cwd"), nullptr);
   EXPECT_EQ(dict->Find("hostName"), nullptr);
   EXPECT_EQ(dict->Find("managedSettingsDir"), nullptr);
+  EXPECT_EQ(dict->Find("fontFamily"), nullptr);
   EXPECT_NE(dict->FindString("platform"), nullptr);
   ASSERT_TRUE(dict->FindDict("shells"));
   EXPECT_EQ(dict->FindDict("shells")->FindBool("bash"), false);

@@ -121,6 +121,18 @@ export function isNexusFirstRun(): boolean {
   }
 }
 
+// True when the last Nexus window left a frame for this page to draw first
+// (loadTimeData `customBrowserNexusLastFrame`, read once per page load). The
+// frame is `nexus_last_frame.png`.
+export function hasNexusLastFrame(): boolean {
+  try {
+    return loadTimeData.valueExists('customBrowserNexusLastFrame') &&
+        loadTimeData.getBoolean('customBrowserNexusLastFrame');
+  } catch {
+    return false;
+  }
+}
+
 // True when the runtime was already running as this page loaded (loadTimeData
 // `customBrowserNexusRuntimeRunning`, read once per page load): a window
 // opened again while its sessions ran on without one.

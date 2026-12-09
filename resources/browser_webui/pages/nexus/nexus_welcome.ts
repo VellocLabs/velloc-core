@@ -17,7 +17,13 @@ import {
   type CSSResultGroup,
 } from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
-import {getString} from './nexus_shared.js';
+import {lastFrameFits} from './nexus_panel_id.js';
+import {getString, hasNexusLastFrame} from './nexus_shared.js';
+
+// How long the last window's frame may stand in for the page. A page that
+// is not ready by then shows the plain overlay: a picture of the UI that
+// takes no input must not pass for the UI.
+export const LAST_FRAME_MAX_MS = 3000;
 
 // Localized welcome copy. Ported from the guest's i18n catalogs
 // (nexus_web src/browser/webview/i18n/messages/*) so the parent boot overlay
@@ -245,6 +251,20 @@ export class NexusWelcomeElement extends CrLitElement {
 
     :host([quiet]) {
       background: var(--app-active-tab-bg);
+      overflow: hidden;
+    }
+
+    /* The last window's frame, unscaled, at the viewport's corner (its
+     * offsets are set once it has loaded). Hidden until then. */
+    .last-frame {
+      position: absolute;
+      max-width: none;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .last-frame[data-shown] {
+      visibility: visible;
     }
 
     @keyframes nexus-loading-flash {
@@ -431,6 +451,67 @@ export class NexusWelcomeElement extends CrLitElement {
     this.requestUpdate();
   }
 
+  // The last window's frame, drawn under a quiet overlay while it matches
+  // this window: `pending` until the picture has loaded, `shown` while it
+  // is drawn, `none` when there is none, it does not fit, the window was
+  // resized, or LAST_FRAME_MAX_MS passed.
+  private readonly lastFrameUrl_ = `nexus_last_frame.png?${Date.now()}`;
+  private lastFrame_: 'pending'|'shown'|'none' =
+      hasNexusLastFrame() ? 'pending' : 'none';
+  private lastFrameTimer_: number|null = null;
+  private readonly onWindowResize_ = () => this.dropLastFrame_();
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.dropLastFrame_();
+  }
+
+  private onLastFrameLoad_(e: Event) {
+    if (this.lastFrame_ !== 'pending') {
+      return;
+    }
+    // One picture pixel per device pixel: the frame is drawn as it was, not
+    // resampled.
+    const img = e.target as HTMLImageElement;
+    const scale = window.devicePixelRatio || 1;
+    const size = {
+      width: img.naturalWidth / scale,
+      height: img.naturalHeight / scale,
+    };
+    const viewport = {width: window.innerWidth, height: window.innerHeight};
+    if (!lastFrameFits(size, viewport)) {
+      this.dropLastFrame_();
+      return;
+    }
+    // The frame is of the whole page; this overlay may start below or
+    // right of the page's corner.
+    const box = this.getBoundingClientRect();
+    img.style.width = `${size.width}px`;
+    img.style.height = `${size.height}px`;
+    img.style.left = `${-box.left}px`;
+    img.style.top = `${-box.top}px`;
+    this.lastFrame_ = 'shown';
+    this.dispatchEvent(new CustomEvent(
+        'nexus-last-frame-shown', {bubbles: true, composed: true}));
+    window.addEventListener('resize', this.onWindowResize_);
+    this.lastFrameTimer_ =
+        setTimeout(() => this.dropLastFrame_(), LAST_FRAME_MAX_MS);
+    this.requestUpdate();
+  }
+
+  private dropLastFrame_() {
+    if (this.lastFrameTimer_ !== null) {
+      clearTimeout(this.lastFrameTimer_);
+      this.lastFrameTimer_ = null;
+    }
+    window.removeEventListener('resize', this.onWindowResize_);
+    if (this.lastFrame_ === 'none') {
+      return;
+    }
+    this.lastFrame_ = 'none';
+    this.requestUpdate();
+  }
+
   private onReloadClick_() {
     this.dispatchEvent(new CustomEvent(
         'nexus-welcome-reload', {bubbles: true, composed: true}));
@@ -487,7 +568,17 @@ export class NexusWelcomeElement extends CrLitElement {
       </span>
     `;
     if (this.quiet_) {
-      return html`${status}${stalled}`;
+      // No frame under the stalled notice: it would look like a live page.
+      const frame = this.lastFrame_ !== 'none' && !this.stalled_ ?
+          html`
+            <img class="last-frame" src=${this.lastFrameUrl_}
+                ?data-shown=${this.lastFrame_ === 'shown'}
+                alt="" role="presentation" draggable="false"
+                @load=${this.onLastFrameLoad_}
+                @error=${this.dropLastFrame_}>
+          ` :
+          nothing;
+      return html`${frame}${status}${stalled}`;
     }
     return html`
       ${status}

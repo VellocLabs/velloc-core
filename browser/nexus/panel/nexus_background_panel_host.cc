@@ -383,6 +383,7 @@ std::unique_ptr<content::WebContents> NexusBackgroundPanelHost::Take() {
 }
 
 void NexusBackgroundPanelHost::Shutdown() {
+  last_frame_.Clear();
   DropParked();
   StopRuntimeHost();
   // The held SiteInstances go while the profile is still whole.

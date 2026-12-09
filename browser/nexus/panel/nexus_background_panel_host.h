@@ -17,6 +17,7 @@
 #include "components/keyed_service/content/browser_context_keyed_service_factory.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "custom_browser/browser/nexus/panel/nexus_last_frame.h"
 #include "url/gurl.h"
 
 class Profile;
@@ -76,6 +77,10 @@ class NexusBackgroundPanelHost : public KeyedService,
   std::unique_ptr<content::WebContents> Take();
 
   bool has_parked() const { return parked_ != nullptr; }
+
+  // What the kNexus window showed when it last closed, for the next
+  // window's page to draw first. (P-6)
+  NexusLastFrame& last_frame() { return last_frame_; }
 
   static constexpr base::TimeDelta kParkedUiReleaseDelay = base::Seconds(0);
   // How often an idle parked page that plays audio is looked at again.
@@ -160,6 +165,7 @@ class NexusBackgroundPanelHost : public KeyedService,
   const raw_ptr<Profile> profile_;
   std::unique_ptr<content::WebContents> parked_;
   std::unique_ptr<NexusParkedPageWorkers> parked_workers_;
+  NexusLastFrame last_frame_;
   std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive_;
   std::unique_ptr<content::WebContents> runtime_host_;
   std::unique_ptr<RuntimeHostObserver> runtime_host_observer_;

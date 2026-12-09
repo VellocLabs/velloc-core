@@ -67,6 +67,32 @@ export function bootWelcomeIsQuiet(
   return runtimeRunning && !firstRun;
 }
 
+/** A width and height in CSS pixels. */
+export interface FrameSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * How far, in CSS pixels, a window may differ in width or height from the
+ * frame a closed window left and still draw it. A window placed beside
+ * another one comes back a few pixels larger.
+ */
+export const LAST_FRAME_SIZE_SLACK = 8;
+
+/**
+ * Whether the frame a closed window left still matches this window: drawn
+ * unscaled from the top-left corner it covers the viewport to within
+ * LAST_FRAME_SIZE_SLACK. A window that came back at another size draws no
+ * frame, since its layout would not line up with the picture.
+ */
+export function lastFrameFits(
+    frame: FrameSize|null, viewport: FrameSize): boolean {
+  return frame !== null && frame.width > 0 && frame.height > 0 &&
+      Math.abs(frame.width - viewport.width) <= LAST_FRAME_SIZE_SLACK &&
+      Math.abs(frame.height - viewport.height) <= LAST_FRAME_SIZE_SLACK;
+}
+
 /**
  * Whether the runtime's `bye` to this panel means its shell signals will never
  * come on this load, so the welcome has nothing left to wait for: a protocol

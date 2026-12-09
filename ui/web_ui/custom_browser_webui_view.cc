@@ -111,11 +111,23 @@ CustomBrowserWebUIView::CustomBrowserWebUIView(
       host->StartRuntimeHost();
       owned_contents_ = host->Take();
       reattached = owned_contents_ != nullptr;
+      if (reattached) {
+        // The page itself is back: no page will draw the frame it left.
+        host->last_frame().Clear();
+      }
     }
   }
   if (!owned_contents_) {
     owned_contents_ =
         content::WebContents::Create(content::WebContents::CreateParams(profile));
+    if (custom_browser_view_->IsNexusUIMode()) {
+      // A fresh kNexus window page is the one page that may draw the frame
+      // its last window left (P-6).
+      if (auto* host = nexus::NexusBackgroundPanelHostFactory::
+              GetForProfileIfExists(profile)) {
+        host->last_frame().OfferToNextPage();
+      }
+    }
     // TODO(crbug.com/40651211) WebContents are initially assumed to be visible
     // by default unless explicitly hidden. The WebContents need to be set to
     // hidden so that the visibility state of the document in JavaScript is
@@ -180,6 +192,28 @@ bool CustomBrowserWebUIView::ShouldKeepRuntimeInBackground() const {
   }
   return nexus::NexusBackgroundPanelHostFactory::GetForProfile(
              custom_browser_view_->GetProfile()) != nullptr;
+}
+
+bool CustomBrowserWebUIView::CaptureLastFrame(base::OnceClosure done) {
+  views::Widget* widget = GetWidget();
+  if (!widget || !widget->IsVisible()) {
+    return false;  // Already hidden by this close: the frame is taken.
+  }
+  auto* host = nexus::NexusBackgroundPanelHostFactory::GetForProfileIfExists(
+      custom_browser_view_ ? custom_browser_view_->GetProfile() : nullptr);
+  if (!host) {
+    return false;
+  }
+  if (!ShouldParkForBackground() || browser_shutdown::IsTryingToQuit()) {
+    host->last_frame().Clear();  // No copy now; an older frame is stale.
+    return false;
+  }
+  if (widget->IsMinimized()) {
+    host->last_frame().Clear();  // Nothing is drawn; an older frame is stale.
+    return false;
+  }
+  host->last_frame().Capture(owned_contents_.get(), std::move(done));
+  return true;
 }
 
 void CustomBrowserWebUIView::ParkForBackground() {

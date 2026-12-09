@@ -886,9 +886,12 @@ namespace {
 // Close requests this soon after a last-frame copy belong to the same close
 // and take no second one.
 constexpr base::TimeDelta kLastFrameReuse = base::Seconds(1);
+// The longest a close waits for the copy, answered or not.
+constexpr base::TimeDelta kLastFrameWait = base::Milliseconds(300);
 }  // namespace
 
 void CustomBrowserView::OnLastFrameCaptured() {
+  last_frame_wait_.Stop();
   last_frame_captured_at_ = base::TimeTicks::Now();
   if (!last_frame_capture_pending_) {
     return;  // The copy finished inside the request that asked for it.
@@ -912,6 +915,8 @@ views::CloseRequestResult CustomBrowserView::OnWindowCloseRequested() {
                            weak_ptr_factory_.GetWeakPtr())) &&
         last_frame_captured_at_ == before) {
       last_frame_capture_pending_ = true;
+      last_frame_wait_.Start(FROM_HERE, kLastFrameWait, this,
+                             &CustomBrowserView::OnLastFrameCaptured);
       return views::CloseRequestResult::kCannotClose;
     }
   }

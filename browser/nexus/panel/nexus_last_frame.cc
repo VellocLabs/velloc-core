@@ -25,8 +25,7 @@ void NexusLastFrame::Capture(content::WebContents* contents,
   Clear();
   content::RenderWidgetHostView* view =
       contents ? contents->GetRenderWidgetHostView() : nullptr;
-  const gfx::Size size = view ? view->GetViewBounds().size() : gfx::Size();
-  if (size.IsEmpty()) {
+  if (!view || view->GetViewBounds().IsEmpty()) {
     std::move(done).Run();
     return;
   }
@@ -34,24 +33,40 @@ void NexusLastFrame::Capture(content::WebContents* contents,
   view->CopyFromSurface(
       gfx::Rect(), gfx::Size(), kCaptureTimeout,
       base::BindOnce(&NexusLastFrame::OnCopied, weak_ptr_factory_.GetWeakPtr(),
-                     generation_, size, std::move(done)));
+                     generation_, std::move(done)));
 }
 
 void NexusLastFrame::Clear() {
   ++generation_;
   png_.reset();
-  size_ = gfx::Size();
+  offer_open_ = false;
+  hold_timer_.Stop();
 }
 
-void NexusLastFrame::SetForTesting(scoped_refptr<base::RefCountedMemory> png,
-                                   const gfx::Size& size) {
+void NexusLastFrame::OfferToNextPage() {
+  if (offer_open_) {
+    Clear();
+    return;
+  }
+  offer_open_ = true;
+}
+
+bool NexusLastFrame::TakeOffer() {
+  if (!offer_open_ || !png_) {
+    Clear();
+    return false;
+  }
+  offer_open_ = false;
+  hold_timer_.Start(FROM_HERE, kHoldAfterOffer, this, &NexusLastFrame::Clear);
+  return true;
+}
+
+void NexusLastFrame::SetForTesting(scoped_refptr<base::RefCountedMemory> png) {
   Clear();
   png_ = std::move(png);
-  size_ = size;
 }
 
 void NexusLastFrame::OnCopied(uint64_t generation,
-                              const gfx::Size& size,
                               base::OnceClosure done,
                               const content::CopyFromSurfaceResult& result) {
   if (generation == generation_ && result.has_value() &&
@@ -67,19 +82,17 @@ void NexusLastFrame::OnCopied(uint64_t generation,
             },
             std::move(bitmap)),
         base::BindOnce(&NexusLastFrame::OnEncoded,
-                       weak_ptr_factory_.GetWeakPtr(), generation, size));
+                       weak_ptr_factory_.GetWeakPtr(), generation));
   }
   std::move(done).Run();
 }
 
 void NexusLastFrame::OnEncoded(uint64_t generation,
-                               const gfx::Size& size,
                                std::optional<std::vector<uint8_t>> png) {
   if (generation != generation_ || !png || png->empty()) {
     return;
   }
   png_ = base::MakeRefCounted<base::RefCountedBytes>(std::move(*png));
-  size_ = size;
 }
 
 }  // namespace nexus

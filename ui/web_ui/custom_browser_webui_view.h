@@ -103,7 +103,8 @@ class CustomBrowserWebUIView :  // public CustomBrowserUIEmbedder,
   // copy has failed, possibly before this returns. Returns false, and
   // never runs `done`, when no window will follow this page (background
   // mode off, the app quitting, a crashed page) or the window shows
-  // nothing to copy (hidden or minimized).
+  // nothing to copy (hidden or minimized). Every such case but a hidden
+  // window also drops the frame of an earlier close.
   bool CaptureLastFrame(base::OnceClosure done);
 
   // Returns true if the point is in a draggable region.

@@ -18,7 +18,7 @@ import {
 } from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import {lastFrameFits} from './nexus_panel_id.js';
-import {getString, nexusLastFrameSize} from './nexus_shared.js';
+import {getString, hasNexusLastFrame} from './nexus_shared.js';
 
 // How long the last window's frame may stand in for the page. A page that
 // is not ready by then shows the plain overlay: a picture of the UI that
@@ -455,10 +455,9 @@ export class NexusWelcomeElement extends CrLitElement {
   // this window: `pending` until the picture has loaded, `shown` while it
   // is drawn, `none` when there is none, it does not fit, the window was
   // resized, or LAST_FRAME_MAX_MS passed.
-  private readonly lastFrameSize_ = nexusLastFrameSize();
   private readonly lastFrameUrl_ = `nexus_last_frame.png?${Date.now()}`;
   private lastFrame_: 'pending'|'shown'|'none' =
-      this.lastFrameSize_ ? 'pending' : 'none';
+      hasNexusLastFrame() ? 'pending' : 'none';
   private lastFrameTimer_: number|null = null;
   private readonly onWindowResize_ = () => this.dropLastFrame_();
 
@@ -471,15 +470,24 @@ export class NexusWelcomeElement extends CrLitElement {
     if (this.lastFrame_ !== 'pending') {
       return;
     }
+    // One picture pixel per device pixel: the frame is drawn as it was, not
+    // resampled.
+    const img = e.target as HTMLImageElement;
+    const scale = window.devicePixelRatio || 1;
+    const size = {
+      width: img.naturalWidth / scale,
+      height: img.naturalHeight / scale,
+    };
     const viewport = {width: window.innerWidth, height: window.innerHeight};
-    if (!lastFrameFits(this.lastFrameSize_, viewport)) {
+    if (!lastFrameFits(size, viewport)) {
       this.dropLastFrame_();
       return;
     }
     // The frame is of the whole page; this overlay may start below or
     // right of the page's corner.
     const box = this.getBoundingClientRect();
-    const img = e.target as HTMLImageElement;
+    img.style.width = `${size.width}px`;
+    img.style.height = `${size.height}px`;
     img.style.left = `${-box.left}px`;
     img.style.top = `${-box.top}px`;
     this.lastFrame_ = 'shown';
@@ -561,11 +569,9 @@ export class NexusWelcomeElement extends CrLitElement {
     `;
     if (this.quiet_) {
       // No frame under the stalled notice: it would look like a live page.
-      const size = this.lastFrameSize_;
-      const frame = size && this.lastFrame_ !== 'none' && !this.stalled_ ?
+      const frame = this.lastFrame_ !== 'none' && !this.stalled_ ?
           html`
             <img class="last-frame" src=${this.lastFrameUrl_}
-                width=${size.width} height=${size.height}
                 ?data-shown=${this.lastFrame_ === 'shown'}
                 alt="" role="presentation" draggable="false"
                 @load=${this.onLastFrameLoad_}

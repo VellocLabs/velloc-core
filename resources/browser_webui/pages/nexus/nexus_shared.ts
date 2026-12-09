@@ -121,23 +121,21 @@ export function isNexusFirstRun(): boolean {
   }
 }
 
-// True when the runtime was already running as this page loaded (loadTimeData
-// `customBrowserNexusRuntimeRunning`, read once per page load): a window
-// opened again while its sessions ran on without one.
-// The size, in CSS pixels, of the frame the last Nexus window left for this
-// page to draw first (loadTimeData `customBrowserNexusLastFrameWidth` and
-// `...Height`), or null when it left none. The frame is `nexus_last_frame.png`.
-export function nexusLastFrameSize(): {width: number, height: number}|null {
+// True when the last Nexus window left a frame for this page to draw first
+// (loadTimeData `customBrowserNexusLastFrame`, read once per page load). The
+// frame is `nexus_last_frame.png`.
+export function hasNexusLastFrame(): boolean {
   try {
-    const width = loadTimeData.getInteger('customBrowserNexusLastFrameWidth');
-    const height =
-        loadTimeData.getInteger('customBrowserNexusLastFrameHeight');
-    return width > 0 && height > 0 ? {width, height} : null;
+    return loadTimeData.valueExists('customBrowserNexusLastFrame') &&
+        loadTimeData.getBoolean('customBrowserNexusLastFrame');
   } catch {
-    return null;
+    return false;
   }
 }
 
+// True when the runtime was already running as this page loaded (loadTimeData
+// `customBrowserNexusRuntimeRunning`, read once per page load): a window
+// opened again while its sessions ran on without one.
 export function isNexusRuntimeRunning(): boolean {
   try {
     return loadTimeData.valueExists('customBrowserNexusRuntimeRunning') &&

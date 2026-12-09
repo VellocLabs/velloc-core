@@ -48,7 +48,6 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/gfx/color_utils.h"
-#include "ui/gfx/geometry/size.h"
 #include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/webui_util.h"
 
@@ -296,15 +295,12 @@ CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
   html_source->AddBoolean(
       "customBrowserNexusRuntimeRunning",
       background_host && background_host->runtime_host_has_guest());
-  // Read by <nexus-welcome>: the size in DIPs of the frame the last kNexus
-  // window left, zero when there is none. The frame itself is served at
-  // kNexusLastFramePath.
-  const gfx::Size last_frame_size =
-      background_host ? background_host->last_frame().size() : gfx::Size();
-  html_source->AddInteger("customBrowserNexusLastFrameWidth",
-                          last_frame_size.width());
-  html_source->AddInteger("customBrowserNexusLastFrameHeight",
-                          last_frame_size.height());
+  // Read by <nexus-welcome>: the last kNexus window left a frame for this
+  // page to draw first, served at kNexusLastFramePath. True for one page
+  // only, the fresh page of the next kNexus window.
+  html_source->AddBoolean(
+      "customBrowserNexusLastFrame",
+      background_host && background_host->last_frame().TakeOffer());
   html_source->SetRequestFilter(
       base::BindRepeating(&IsNexusLastFramePath),
       base::BindRepeating(&ServeNexusLastFrame, profile->GetWeakPtr()));

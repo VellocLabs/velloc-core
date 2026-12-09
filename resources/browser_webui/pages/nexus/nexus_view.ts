@@ -21,7 +21,7 @@ import {sendWithPromise} from 'chrome://resources/js/cr.js';
 import './nexus_welcome.js';
 import './nexus_guest_recovery.js';
 import {isNexusFirstRun, isNexusRuntimeRunning} from './nexus_shared.js';
-import {LOADING_STAGE_ORDER, type LoadingStage} from './nexus_welcome.js';
+import {LOADING_STAGE_ORDER, type LoadingStage, WELCOME_FADE_MS} from './nexus_welcome.js';
 import {bootstrapNexusGuest} from './nexus_runtime_bootstrap.js';
 import {
   bootWaitNotice,
@@ -132,7 +132,19 @@ export class NexusViewElement extends CrLitElement {
   // (`last-frame-drawn`) after the overlay is gone.
   private onLastFrameShown_() {
     this.toggleAttribute('last-frame-drawn', true);
+    this.pageUnderFrame_ = true;
+    this.requestUpdate();
   }
+  // The opaque overlay draws the frame: the webview under it is shown, so the
+  // page lays out and runs its frames before the hand-over; a hidden guest
+  // runs none.
+  private pageUnderFrame_ = false;
+  // A closed overlay that held the last window's frame stays until the frame
+  // is sharp, then for WELCOME_FADE_MS, fading over the revealed page; the
+  // host keeps the mark (`last-frame-faded`).
+  private welcomeLeaving_ = false;
+  private welcomeFading_ = false;
+  private welcomeLeaveTimer_: number|null = null;
   // Set FIRST_RUN_NOTE_DELAY_MS into a first run's welcome; passed down to
   // <nexus-welcome>, which then shows the patience note.
   private firstRunNoteShown_ = false;
@@ -380,6 +392,12 @@ export class NexusViewElement extends CrLitElement {
   }
 
   override disconnectedCallback(): void {
+    if (this.welcomeLeaveTimer_ !== null) {
+      clearTimeout(this.welcomeLeaveTimer_);
+      this.welcomeLeaveTimer_ = null;
+      this.welcomeLeaving_ = false;
+      this.welcomeFading_ = false;
+    }
     if (this.dismissBootWelcomeUnsubscribe_) {
       this.dismissBootWelcomeUnsubscribe_();
       this.dismissBootWelcomeUnsubscribe_ = null;
@@ -448,6 +466,22 @@ export class NexusViewElement extends CrLitElement {
   }
 
   private closeWelcome_() {
+    const welcome = this.shadowRoot?.querySelector('nexus-welcome');
+    if (welcome?.showsLastFrame && this.welcomeLeaveTimer_ === null) {
+      // The overlay stays until its frame is sharp, then fades.
+      this.welcomeLeaving_ = true;
+      this.welcomeLeaveTimer_ = setTimeout(() => {
+        this.welcomeFading_ = true;
+        this.toggleAttribute('last-frame-faded', true);
+        this.requestUpdate();
+        this.welcomeLeaveTimer_ = setTimeout(() => {
+          this.welcomeLeaveTimer_ = null;
+          this.welcomeLeaving_ = false;
+          this.welcomeFading_ = false;
+          this.requestUpdate();
+        }, WELCOME_FADE_MS);
+      }, welcome.sharpenLeftMs);
+    }
     this.bootWelcomeDismissed_ = true;
     this.clearWelcomeStallTimer_();
     this.clearDismissHoldTimer_();
@@ -567,13 +601,16 @@ export class NexusViewElement extends CrLitElement {
     // paints no corner overlay over the tab.
     return html`
       <webview id="nexusPane" name="nexus-ui"
-               class=${this.bootWelcomeDismissed_ ? '' : 'tiny-corner'}
+               class=${this.bootWelcomeDismissed_ || this.pageUnderFrame_ ?
+          '' : 'tiny-corner'}
                partition="persist:nexus" allowtransparency="on">
       </webview>
       <main-contents-view background-color="" corner-radius="0">
       </main-contents-view>
-      ${this.bootWelcomeDismissed_ ? nothing : html`
+      ${this.bootWelcomeDismissed_ && !this.welcomeLeaving_ ? nothing : html`
         <nexus-welcome class="welcome-overlay"
+            ?leaving=${this.welcomeLeaving_}
+            ?fading=${this.welcomeFading_}
             .buildTime=${this.buildTime_}
             .loadingStage=${this.loadingStage_}
             .firstRunNote=${this.firstRunNoteShown_}

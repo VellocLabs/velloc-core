@@ -21,9 +21,21 @@ import {lastFrameFits} from './nexus_panel_id.js';
 import {getString, hasNexusLastFrame} from './nexus_shared.js';
 
 // How long the last window's frame may stand in for the page. A page that
-// is not ready by then shows the plain overlay: a picture of the UI that
-// takes no input must not pass for the UI.
-export const LAST_FRAME_MAX_MS = 3000;
+// is not ready by then shows the plain overlay. The blurred frame does not
+// pass for the UI, so it covers a slow machine's wait too.
+export const LAST_FRAME_MAX_MS = 10000;
+
+// The frame is drawn blurred and a little enlarged, and over a fixed time
+// sharpens fully and settles to its own size, so it ends as the live page
+// draws; the blur's soft edge lies outside the window. (P-6)
+export const LAST_FRAME_BLUR_START_PX = 3;
+export const LAST_FRAME_START_SCALE = 1.015;
+export const LAST_FRAME_SHARPEN_MS = 400;
+// An overlay that leaves while it holds the frame fades out over this long,
+// once the frame is sharp, revealing the live page.
+export const WELCOME_FADE_MS = 160;
+// Fast out, slow in, for the sharpen and the fade.
+export const LAST_FRAME_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 // Localized welcome copy. Ported from the guest's i18n catalogs
 // (nexus_web src/browser/webview/i18n/messages/*) so the parent boot overlay
@@ -265,6 +277,31 @@ export class NexusWelcomeElement extends CrLitElement {
 
     .last-frame[data-shown] {
       visibility: visible;
+      animation: nexus-last-frame-sharpen var(--last-frame-sharpen-ms)
+          var(--last-frame-easing) forwards;
+    }
+
+    @keyframes nexus-last-frame-sharpen {
+      from {
+        filter: blur(var(--last-frame-blur-start));
+        transform: scale(var(--last-frame-start-scale));
+      }
+      to {
+        filter: none;
+        transform: none;
+      }
+    }
+
+    /* Leaving: takes no input at once; it fades once the frame is sharp, and
+     * the view then removes it. */
+    :host([leaving]) {
+      pointer-events: none;
+      -webkit-app-region: no-drag;
+    }
+
+    :host([fading]) {
+      opacity: 0;
+      transition: opacity var(--welcome-fade-ms) var(--last-frame-easing);
     }
 
     @keyframes nexus-loading-flash {
@@ -459,11 +496,39 @@ export class NexusWelcomeElement extends CrLitElement {
   private lastFrame_: 'pending'|'shown'|'none' =
       hasNexusLastFrame() ? 'pending' : 'none';
   private lastFrameTimer_: number|null = null;
+  private lastFrameShownAt_: number|null = null;
   private readonly onWindowResize_ = () => this.dropLastFrame_();
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.dropLastFrame_();
+  }
+
+  // Drawing the last window's frame now (not under the stalled notice); the
+  // view fades such an overlay out.
+  get showsLastFrame(): boolean {
+    return this.lastFrame_ === 'shown' && !this.stalled_;
+  }
+
+  // How long the shown frame still sharpens; 0 once it is sharp.
+  get sharpenLeftMs(): number {
+    if (this.lastFrameShownAt_ === null) {
+      return 0;
+    }
+    return Math.max(
+        0, LAST_FRAME_SHARPEN_MS - (performance.now() - this.lastFrameShownAt_));
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.style.setProperty(
+        '--last-frame-blur-start', `${LAST_FRAME_BLUR_START_PX}px`);
+    this.style.setProperty(
+        '--last-frame-start-scale', `${LAST_FRAME_START_SCALE}`);
+    this.style.setProperty(
+        '--last-frame-sharpen-ms', `${LAST_FRAME_SHARPEN_MS}ms`);
+    this.style.setProperty('--welcome-fade-ms', `${WELCOME_FADE_MS}ms`);
+    this.style.setProperty('--last-frame-easing', LAST_FRAME_EASING);
   }
 
   private onLastFrameLoad_(e: Event) {
@@ -491,6 +556,7 @@ export class NexusWelcomeElement extends CrLitElement {
     img.style.left = `${-box.left}px`;
     img.style.top = `${-box.top}px`;
     this.lastFrame_ = 'shown';
+    this.lastFrameShownAt_ = performance.now();
     this.dispatchEvent(new CustomEvent(
         'nexus-last-frame-shown', {bubbles: true, composed: true}));
     window.addEventListener('resize', this.onWindowResize_);
@@ -509,6 +575,7 @@ export class NexusWelcomeElement extends CrLitElement {
       return;
     }
     this.lastFrame_ = 'none';
+    this.lastFrameShownAt_ = null;
     this.requestUpdate();
   }
 

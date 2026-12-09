@@ -195,6 +195,9 @@ class CustomBrowserView : public BrowserView,
   int NonClientHitTest(const gfx::Point& point) override;
   // A closing kNexus window hands its session tabs to the agent-tab host
   // before the close runs (F-21).
+  // It first waits, briefly, for a copy of what the window
+  // shows: the next kNexus window draws it until its own page is ready
+  // (P-6).
   views::CloseRequestResult OnWindowCloseRequested() override;
   // A kNexus window taking focus takes the host's tabs back (F-21).
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
@@ -381,6 +384,12 @@ private:
   base::CallbackListSubscription browser_did_close_subscription_;
   std::unique_ptr<MouseEventHandler> mouse_event_filter_;
   views::ViewTracker active_tab_search_button_tracker_;
+  // Resumes the close that waited for the last-frame copy.
+  void OnLastFrameCaptured();
+  // A close request is waiting for the last-frame copy.
+  bool last_frame_capture_pending_ = false;
+  // When the last copy finished: the requests of one close share it.
+  base::TimeTicks last_frame_captured_at_;
   base::WeakPtrFactory<CustomBrowserView> weak_ptr_factory_{this};
 };
 

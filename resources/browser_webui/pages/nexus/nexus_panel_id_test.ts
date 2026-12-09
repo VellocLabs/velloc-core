@@ -12,6 +12,7 @@ import {
   bootWaitNotice,
   guestHasAnswered,
   guestStageIsProgress,
+  lastFrameFits,
   shellRefusalIsFinal,
   welcomeDismissDelayMs,
 } from './nexus_panel_id.ts';
@@ -68,4 +69,14 @@ test('the welcome is quiet only when the page joins a running runtime', () => {
   assert.equal(bootWelcomeIsQuiet(false, false), false);
   assert.equal(bootWelcomeIsQuiet(false, true), false);
   assert.equal(bootWelcomeIsQuiet(true, true), false);
+});
+
+test('the last frame is drawn only on a window of its own size', () => {
+  const frame = {width: 1280, height: 800};
+  assert.equal(lastFrameFits(frame, {width: 1280, height: 800}), true);
+  assert.equal(lastFrameFits(frame, {width: 1281, height: 799}), true);
+  assert.equal(lastFrameFits(frame, {width: 1282, height: 800}), false);
+  assert.equal(lastFrameFits(frame, {width: 1280, height: 720}), false);
+  assert.equal(lastFrameFits(null, {width: 1280, height: 800}), false);
+  assert.equal(lastFrameFits({width: 0, height: 0}, {width: 0, height: 0}), false);
 });

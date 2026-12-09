@@ -182,6 +182,24 @@ bool CustomBrowserWebUIView::ShouldKeepRuntimeInBackground() const {
              custom_browser_view_->GetProfile()) != nullptr;
 }
 
+bool CustomBrowserWebUIView::CaptureLastFrame(base::OnceClosure done) {
+  if (!ShouldParkForBackground() || browser_shutdown::IsTryingToQuit()) {
+    return false;
+  }
+  views::Widget* widget = GetWidget();
+  if (!widget || !widget->IsVisible()) {
+    return false;  // Already hidden by this close: the frame is taken.
+  }
+  auto* host = nexus::NexusBackgroundPanelHostFactory::GetForProfile(
+      custom_browser_view_->GetProfile());
+  if (widget->IsMinimized()) {
+    host->last_frame().Clear();  // Nothing is drawn; an older frame is stale.
+    return false;
+  }
+  host->last_frame().Capture(owned_contents_.get(), std::move(done));
+  return true;
+}
+
 void CustomBrowserWebUIView::ParkForBackground() {
   auto* host = nexus::NexusBackgroundPanelHostFactory::GetForProfile(
       custom_browser_view_->GetProfile());

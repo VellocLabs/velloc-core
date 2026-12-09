@@ -98,6 +98,14 @@ class CustomBrowserWebUIView :  // public CustomBrowserUIEmbedder,
   views::NativeViewHost* GetNativeViewHost();
   content::WebContents* GetWebContents();
 
+  // Starts a copy of what the page shows now, for the next kNexus window
+  // to draw first (P-6). `done` runs once the pixels have arrived or the
+  // copy has failed, possibly before this returns. Returns false, and
+  // never runs `done`, when no window will follow this page (background
+  // mode off, the app quitting, a crashed page) or the window shows
+  // nothing to copy (hidden or minimized).
+  bool CaptureLastFrame(base::OnceClosure done);
+
   // Returns true if the point is in a draggable region.
   bool IsInWebUIDragRegion(const gfx::Point& web_view_point) const;
 

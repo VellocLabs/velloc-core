@@ -38,6 +38,9 @@
 #include "custom_browser/ui/view/custom_browser_view.h"
 #include "custom_browser/ui/web_ui/custom_browser_handler.h"
 #include "custom_browser/ui/web_ui/native_view_handler.h"
+#include "base/functional/bind.h"
+#include "base/memory/ref_counted_memory.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "net/base/url_util.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -45,10 +48,29 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/gfx/color_utils.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/webui_util.h"
 
 namespace {
+
+// The path the page loads the last window's frame from (P-6).
+constexpr char kNexusLastFramePath[] = "nexus_last_frame.png";
+
+bool IsNexusLastFramePath(const std::string& path) {
+  return path.substr(0, path.find('?')) == kNexusLastFramePath;
+}
+
+// Security: answers with the frame of this profile only, and with nothing
+// once the profile is gone.
+void ServeNexusLastFrame(base::WeakPtr<Profile> profile,
+                         const std::string& path,
+                         content::WebUIDataSource::GotDataCallback callback) {
+  auto* host = profile ? nexus::NexusBackgroundPanelHostFactory::
+                             GetForProfileIfExists(profile.get())
+                       : nullptr;
+  std::move(callback).Run(host ? host->last_frame().png() : nullptr);
+}
 
 void AddNexusStrings(content::WebUIDataSource* html_source) {
   // IDS strings that contain the centralized PRODUCT_NAME / PRODUCT_LONG_NAME
@@ -274,6 +296,18 @@ CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
   html_source->AddBoolean(
       "customBrowserNexusRuntimeRunning",
       background_host && background_host->runtime_host_has_guest());
+  // Read by <nexus-welcome>: the size in DIPs of the frame the last kNexus
+  // window left, zero when there is none. The frame itself is served at
+  // kNexusLastFramePath.
+  const gfx::Size last_frame_size =
+      background_host ? background_host->last_frame().size() : gfx::Size();
+  html_source->AddInteger("customBrowserNexusLastFrameWidth",
+                          last_frame_size.width());
+  html_source->AddInteger("customBrowserNexusLastFrameHeight",
+                          last_frame_size.height());
+  html_source->SetRequestFilter(
+      base::BindRepeating(&IsNexusLastFramePath),
+      base::BindRepeating(&ServeNexusLastFrame, profile->GetWeakPtr()));
 
   // Boot-welcome product logo: the unscaled product_logo_*.png resources are
   // not served by chrome://theme/, so expose them under stable WebUI paths.

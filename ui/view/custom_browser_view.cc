@@ -882,7 +882,39 @@ void CustomBrowserView::TakeTabsFromHostSoon() {
                      weak_ptr_factory_.GetWeakPtr()));
 }
 
+namespace {
+// Close requests this soon after a last-frame copy belong to the same close
+// and take no second one.
+constexpr base::TimeDelta kLastFrameReuse = base::Seconds(1);
+}  // namespace
+
+void CustomBrowserView::OnLastFrameCaptured() {
+  last_frame_captured_at_ = base::TimeTicks::Now();
+  if (!last_frame_capture_pending_) {
+    return;  // The copy finished inside the request that asked for it.
+  }
+  last_frame_capture_pending_ = false;
+  if (views::Widget* widget = GetWidget()) {
+    widget->Close();
+  }
+}
+
 views::CloseRequestResult CustomBrowserView::OnWindowCloseRequested() {
+  if (last_frame_capture_pending_) {
+    return views::CloseRequestResult::kCannotClose;
+  }
+  if (IsNexusUIMode() && custom_browser_webui_view_ &&
+      (last_frame_captured_at_.is_null() ||
+       base::TimeTicks::Now() - last_frame_captured_at_ > kLastFrameReuse)) {
+    const base::TimeTicks before = last_frame_captured_at_;
+    if (custom_browser_webui_view_->CaptureLastFrame(
+            base::BindOnce(&CustomBrowserView::OnLastFrameCaptured,
+                           weak_ptr_factory_.GetWeakPtr())) &&
+        last_frame_captured_at_ == before) {
+      last_frame_capture_pending_ = true;
+      return views::CloseRequestResult::kCannotClose;
+    }
+  }
   if (IsNexusUIMode()) {
     custom_browser::agent_tab_host::MoveSessionTabsToHost(browser());
   }

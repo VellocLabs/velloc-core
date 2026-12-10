@@ -107,6 +107,10 @@ class CustomBrowserWebUIView :  // public CustomBrowserUIEmbedder,
   // window also drops the frame of an earlier close.
   bool CaptureLastFrame(base::OnceClosure done);
 
+  // Whether this window's fresh page was offered the frame a closed kNexus
+  // window left: the window follows a close (P-6).
+  bool follows_closed_window() const { return follows_closed_window_; }
+
   // Returns true if the point is in a draggable region.
   bool IsInWebUIDragRegion(const gfx::Point& web_view_point) const;
 
@@ -201,6 +205,7 @@ class CustomBrowserWebUIView :  // public CustomBrowserUIEmbedder,
   // Set when `owned_contents_` came back parked (hidden) and must be shown
   // explicitly once this view is in a widget — see AddedToWidget().
   bool reattached_pending_show_ = false;
+  bool follows_closed_window_ = false;
   bool is_draggable_ready_ = false;
   // Used to keep the toolbar revealed while the tab strip is open.
   std::unique_ptr<ImmersiveRevealedLock> immersive_revealed_lock_;

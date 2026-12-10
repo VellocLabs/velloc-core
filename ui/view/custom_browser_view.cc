@@ -61,6 +61,7 @@
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 #include "components/infobars/content/content_infobar_manager.h"
+#include "custom_browser/ui/view/window_fade_in.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/view.h"
 #include "ui/views/controls/webview/webview.h"
@@ -936,14 +937,72 @@ void CustomBrowserView::OnWidgetActivationChanged(views::Widget* widget,
 
 void CustomBrowserView::Show() {
   if (!agent_tab_host_) {
+    MaybeStartWindowFadeIn();
     BrowserView::Show();
   }
 }
 
 void CustomBrowserView::ShowInactive() {
   if (!agent_tab_host_) {
+    MaybeStartWindowFadeIn();
     BrowserView::ShowInactive();
   }
+}
+
+void CustomBrowserView::MaybeStartWindowFadeIn() {
+  const bool first_show = !shown_once_;
+  shown_once_ = true;
+#if BUILDFLAG(IS_WIN)
+  const HWND hwnd = GetWidget() ? views::HWNDForWidget(GetWidget()) : nullptr;
+  if (!hwnd) {
+    return;
+  }
+  const LONG ex_style = ::GetWindowLong(hwnd, GWL_EXSTYLE);
+  if (!custom_browser::ShouldFadeInOnShow(
+          first_show, IsNexusUIMode(),
+          custom_browser_webui_view_ &&
+              custom_browser_webui_view_->follows_closed_window(),
+          (ex_style & WS_EX_LAYERED) != 0)) {
+    return;
+  }
+  // Layered only while it fades: the window is a plain one again after.
+  ::SetWindowLong(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED);
+  ::SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+  window_fade_in_start_ = base::TimeTicks::Now();
+  window_fade_in_timer_.Start(FROM_HERE, base::Milliseconds(8), this,
+                              &CustomBrowserView::StepWindowFadeIn);
+#endif
+}
+
+void CustomBrowserView::StepWindowFadeIn() {
+#if BUILDFLAG(IS_WIN)
+  const HWND hwnd = GetWidget() ? views::HWNDForWidget(GetWidget()) : nullptr;
+  if (!hwnd) {
+    window_fade_in_timer_.Stop();
+    return;
+  }
+  const float opacity = custom_browser::WindowFadeInOpacity(
+      base::TimeTicks::Now() - window_fade_in_start_);
+  if (opacity >= 1.f) {
+    EndWindowFadeIn();
+    return;
+  }
+  ::SetLayeredWindowAttributes(
+      hwnd, 0, static_cast<BYTE>(opacity * 255.f + 0.5f), LWA_ALPHA);
+#endif
+}
+
+void CustomBrowserView::EndWindowFadeIn() {
+  window_fade_in_timer_.Stop();
+#if BUILDFLAG(IS_WIN)
+  const HWND hwnd = GetWidget() ? views::HWNDForWidget(GetWidget()) : nullptr;
+  if (!hwnd) {
+    return;
+  }
+  ::SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+  ::SetWindowLong(hwnd, GWL_EXSTYLE,
+                  ::GetWindowLong(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+#endif
 }
 
 void CustomBrowserView::Activate() {

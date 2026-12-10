@@ -30,7 +30,7 @@ export const LAST_FRAME_MAX_MS = 10000;
 // draws; the blur's soft edge lies outside the window. (P-6)
 export const LAST_FRAME_BLUR_START_PX = 3;
 export const LAST_FRAME_START_SCALE = 1.015;
-export const LAST_FRAME_SHARPEN_MS = 400;
+export const LAST_FRAME_SHARPEN_MS = 600;
 // An overlay that leaves while it holds the frame fades out over this long,
 // once the frame is sharp, revealing the live page.
 export const WELCOME_FADE_MS = 160;

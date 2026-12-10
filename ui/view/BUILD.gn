@@ -15,6 +15,7 @@ source_set("unit_tests") {
     "relaunch_command_line_unittest.cc",
     "single_web_window_commands_unittest.cc",
     "undisplayed_contents_sizer_unittest.cc",
+    "window_fade_in_unittest.cc",
     "window_hit_test_unittest.cc",
   ]
 

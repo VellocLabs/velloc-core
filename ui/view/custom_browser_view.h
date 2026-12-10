@@ -206,6 +206,11 @@ class CustomBrowserView : public BrowserView,
   // BrowserWindow: the agent-tab host is never shown or activated (F-21).
   void Show() override;
   void ShowInactive() override;
+  // The first show of a kNexus window that follows a close fades the window
+  // in over kWindowFadeInDuration; the page loads meanwhile (P-6).
+  void MaybeStartWindowFadeIn();
+  void StepWindowFadeIn();
+  void EndWindowFadeIn();
   void Activate() override;
   // void Layout(PassKey) override;
 
@@ -392,6 +397,10 @@ private:
   base::OneShotTimer last_frame_wait_;
   // When the last copy finished: the requests of one close share it.
   base::TimeTicks last_frame_captured_at_;
+  // Set by the first show: later ones never fade.
+  bool shown_once_ = false;
+  base::TimeTicks window_fade_in_start_;
+  base::RepeatingTimer window_fade_in_timer_;
   base::WeakPtrFactory<CustomBrowserView> weak_ptr_factory_{this};
 };
 

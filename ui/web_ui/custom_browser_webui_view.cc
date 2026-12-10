@@ -126,6 +126,7 @@ CustomBrowserWebUIView::CustomBrowserWebUIView(
       if (auto* host = nexus::NexusBackgroundPanelHostFactory::
               GetForProfileIfExists(profile)) {
         host->last_frame().OfferToNextPage();
+        follows_closed_window_ = host->last_frame().png() != nullptr;
       }
     }
     // TODO(crbug.com/40651211) WebContents are initially assumed to be visible

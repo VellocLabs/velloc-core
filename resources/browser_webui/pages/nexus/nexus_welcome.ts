@@ -299,6 +299,14 @@ export class NexusWelcomeElement extends CrLitElement {
       -webkit-app-region: no-drag;
     }
 
+    /* Over the page, a cover that is not fully opaque: the compositor gives
+     * a page under an opaque layer almost no frames, so the page would show
+     * a stale frame once uncovered. At 0.996 it shows through by about
+     * one colour level. */
+    :host([over-page]) {
+      opacity: 0.996;
+    }
+
     :host([fading]) {
       opacity: 0;
       transition: opacity var(--welcome-fade-ms) var(--last-frame-easing);
@@ -557,6 +565,7 @@ export class NexusWelcomeElement extends CrLitElement {
     img.style.top = `${-box.top}px`;
     this.lastFrame_ = 'shown';
     this.lastFrameShownAt_ = performance.now();
+    this.toggleAttribute('over-page', true);
     this.dispatchEvent(new CustomEvent(
         'nexus-last-frame-shown', {bubbles: true, composed: true}));
     window.addEventListener('resize', this.onWindowResize_);
@@ -576,6 +585,7 @@ export class NexusWelcomeElement extends CrLitElement {
     }
     this.lastFrame_ = 'none';
     this.lastFrameShownAt_ = null;
+    this.toggleAttribute('over-page', false);
     this.requestUpdate();
   }
 

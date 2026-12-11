@@ -155,6 +155,7 @@ action("nexus_tools_codegen") {
     "api/declarations/ui/navigateSessionTab.api.json",
     "api/declarations/ui/navigateUtilityTab.api.json",
     "api/declarations/ui/openBrowserWindow.api.json",
+    "api/declarations/ui/openExternal.api.json",
     "api/declarations/ui/openLanguageSettings.api.json",
     "api/declarations/ui/openNexusSettings.api.json",
     "api/declarations/ui/openSessionTab.api.json",

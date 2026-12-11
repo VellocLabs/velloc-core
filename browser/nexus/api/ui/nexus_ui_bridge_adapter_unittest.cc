@@ -105,6 +105,18 @@ TEST(NexusRevealSinkTest, UnsetOrEmptyVariableOpensTheFileManager) {
                    .has_value());
 }
 
+// ui.openExternal hands only http/https to the OS.
+TEST(NexusOpenExternalTest, OnlyHttpAndHttpsReachTheOs) {
+  ASSERT_TRUE(ExternalOpenUrl("http://192.168.1.2:8765/#rt=abc").has_value());
+  EXPECT_EQ(ExternalOpenUrl("https://example.test/x")->spec(),
+            "https://example.test/x");
+  EXPECT_FALSE(ExternalOpenUrl("file:///C:/Windows/System32/calc.exe"));
+  EXPECT_FALSE(ExternalOpenUrl("ms-settings:privacy"));
+  EXPECT_FALSE(ExternalOpenUrl("javascript:alert(1)"));
+  EXPECT_FALSE(ExternalOpenUrl("not a url"));
+  EXPECT_FALSE(ExternalOpenUrl(""));
+}
+
 // ui.writeClipboard (a mod's `$.ui.copy`): the text lands on the copy/paste
 // clipboard, read back as written — non-ASCII included — and the callback says
 // so. A later write replaces it.

@@ -1148,6 +1148,46 @@ void NexusUiBridgeAdapter::HandleRevealProjectFolderOnUI(
   std::move(done).SuccessVoid();
 }
 
+std::optional<GURL> ExternalOpenUrl(const std::string& text) {
+  const GURL url(text);
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+    return std::nullopt;
+  }
+  return url;
+}
+
+void NexusUiBridgeAdapter::HandleOpenExternalOnUI(
+    ::nexus::generated::OpenExternalInput input,
+    std::vector<blink::MessagePortDescriptor> /*ports*/,
+    ::nexus::BridgeResponseCallback done) {
+  // Security: only http/https reaches the OS; ShellExecute would also run a
+  // file: or custom-scheme handler.
+  std::optional<GURL> url = ExternalOpenUrl(input.url);
+  if (!url) {
+    std::move(done).InvalidArgs(
+        "openExternal: only valid http/https URLs are allowed");
+    return;
+  }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  if (std::optional<base::FilePath> sink = ResolveRevealSink(
+          IsReleaseBuild(), *base::CommandLine::ForCurrentProcess(),
+          env->GetVar(kOpenExternalSinkEnvVar))) {
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock()},
+        base::BindOnce(
+            [](base::FilePath sink_path, std::string data) {
+              base::WriteFile(sink_path, data);
+            },
+            *std::move(sink), url->spec()));
+    std::move(done).SuccessVoid();
+    return;
+  }
+  // Launched from the browser process, outside the shell service's job, so
+  // a browser it starts outlives the call.
+  platform_util::OpenExternal(*url);
+  std::move(done).SuccessVoid();
+}
+
 void NexusUiBridgeAdapter::FileSelected(const ui::SelectedFileInfo& file,
                                         int /*index*/) {
   // SelectFileDialog guarantees exactly one terminal listener call per

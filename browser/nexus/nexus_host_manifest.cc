@@ -145,6 +145,9 @@ constexpr auto kNativePrimitives = std::to_array<const char*>({
     // variables for a foreground command, not a hook run (an older host
     // would ignore the input and run the command without them).
     "exec.sessionEnv",
+    // ui.openExternal: an http/https URL in the default browser (an older
+    // host has no such action).
+    "ui.openExternal",
     // network.proxyGet / proxySet: the profile's proxy preference.
     "network.proxy",
     // rawStreamOpen `egress`: the request leaves through the named proxy (an

@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "openExternal",
+  "description": "Open an http/https URL in the desktop's default browser (platform_util::OpenExternal, launched from the browser process), never in a Velloc window. Backs the runtime's remote.openShareLink. Test seam: when the NEXUS_E2E_OPEN_EXTERNAL_SINK environment variable is set, the handler writes the URL to that file instead of launching the browser. A release build honours the variable only when launched with --velloc-release-e2e; a debug build always does.",
+  "inputs": [
+    {
+      "name": "url",
+      "type": "string",
+      "required": true,
+      "description": "Absolute http/https URL to open. Anything else is refused."
+    }
+  ],
+  "runtime": {
+    "thread": "ui"
+  }
+}

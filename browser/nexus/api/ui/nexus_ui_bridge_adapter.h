@@ -71,6 +71,11 @@ void WriteNexusClipboardText(const std::string& text,
 // revealed path to instead of opening the OS file manager (e2e only).
 inline constexpr char kRevealSinkEnvVar[] = "NEXUS_E2E_REVEAL_SINK";
 
+// Environment variable naming the file that ui.openExternal writes the URL to
+// instead of launching the default browser (e2e only; resolved like the
+// reveal sink).
+inline constexpr char kOpenExternalSinkEnvVar[] = "NEXUS_E2E_OPEN_EXTERNAL_SINK";
+
 // Security: the reveal sink is a test seam. It is honoured on a debug build,
 // and on a release build only when `command_line` carries the release e2e
 // switch; otherwise this returns nullopt and the folder opens in the OS file
@@ -85,6 +90,10 @@ std::optional<base::FilePath> ResolveRevealSink(
 // gains https, a bare word or anything that fixes up to another scheme is
 // nullopt (the caller falls back to a search). Exposed for the unit test.
 std::optional<GURL> ResolveTypedAddress(const std::string& text);
+
+// `text` as a URL ui.openExternal may hand to the OS: a valid http or https
+// URL, else nullopt. Exposed for the unit test.
+std::optional<GURL> ExternalOpenUrl(const std::string& text);
 
 // Concrete adapter implementing the generated `UiApiBase` virtuals. All
 // actions run on UI. The two `broadcast*` actions re-broadcast their opaque
@@ -200,6 +209,10 @@ class NexusUiBridgeAdapter : public ::nexus::generated::UiApiBase,
       ::nexus::BridgeResponseCallback done) override;
   void HandleRevealProjectFolderOnUI(
       ::nexus::generated::RevealProjectFolderInput input,
+      std::vector<blink::MessagePortDescriptor> ports,
+      ::nexus::BridgeResponseCallback done) override;
+  void HandleOpenExternalOnUI(
+      ::nexus::generated::OpenExternalInput input,
       std::vector<blink::MessagePortDescriptor> ports,
       ::nexus::BridgeResponseCallback done) override;
 

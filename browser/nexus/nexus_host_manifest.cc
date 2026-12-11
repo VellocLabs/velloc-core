@@ -141,6 +141,10 @@ constexpr auto kNativePrimitives = std::to_array<const char*>({
     // webWindow.open storagePartition and deleteStoragePartition: a kept
     // session by name (an older host would open the person's profile).
     "webWindow.storagePartition",
+    // exec.bash / exec.powerShell session_env: the project environment's
+    // variables for a foreground command, not a hook run (an older host
+    // would ignore the input and run the command without them).
+    "exec.sessionEnv",
     // network.proxyGet / proxySet: the profile's proxy preference.
     "network.proxy",
     // rawStreamOpen `egress`: the request leaves through the named proxy (an

@@ -24,6 +24,11 @@ class Profile;
 
 namespace nexus {
 
+// A JSON object of string values (`{"NAME":"value"}`) as child-process env
+// entries, sorted by name. Anything else yields none; non-string values are
+// skipped.
+std::vector<mojom::ShellEnvEntryPtr> ParseShellEnvJson(const std::string& json);
+
 class NexusShellServiceLauncher;
 class ToolSession;  // for CategoryAccessor specialization below
 
@@ -132,6 +137,7 @@ class ProcessTool : public ToolBase {
                                base::FilePath cwd,
                                int timeout_ms,
                                std::string shell_id,
+                               std::string session_env,
                                ToolCallback done);
 
   // Mojo callback for a PowerShell attempt. If `pwsh` wasn't found, retries
@@ -142,6 +148,7 @@ class ProcessTool : public ToolBase {
                             base::FilePath cwd,
                             int timeout_ms,
                             std::string attempted_shell,
+                            std::string session_env,
                             base::TimeTicks start_time,
                             bool ok,
                             ::nexus::mojom::ShellExecResultPtr result,
@@ -158,6 +165,7 @@ class ProcessTool : public ToolBase {
                                        base::FilePath cwd,
                                        int timeout_ms,
                                        std::string attempted_shell,
+                                       std::string session_env,
                                        bool ok,
                                        const std::optional<std::string>& shell_id,
                                        const std::optional<std::string>& error_code,

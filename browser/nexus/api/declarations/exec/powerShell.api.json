@@ -28,6 +28,11 @@
       "name": "cwd",
       "type": "string",
       "required": false
+    },
+    {
+      "name": "session_env",
+      "type": "string",
+      "required": false
     }
   ],
   "errors": [

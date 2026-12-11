@@ -523,5 +523,25 @@ TEST(ProcessToolTest, GrepTargetUsesPlatformSeparators) {
 #endif
 }
 
+TEST(ProcessToolEnvTest, ObjectOfStringsBecomesEntriesSortedByName) {
+  std::vector<mojom::ShellEnvEntryPtr> env =
+      ParseShellEnvJson(R"({"DEBUG":"1","API_URL":"http://x"})");
+  ASSERT_EQ(2u, env.size());
+  EXPECT_EQ("API_URL", env[0]->name);
+  EXPECT_EQ("http://x", env[0]->value);
+  EXPECT_EQ("DEBUG", env[1]->name);
+  EXPECT_EQ("1", env[1]->value);
+}
+
+TEST(ProcessToolEnvTest, AnythingElseYieldsNoEntries) {
+  EXPECT_TRUE(ParseShellEnvJson("").empty());
+  EXPECT_TRUE(ParseShellEnvJson("not json").empty());
+  EXPECT_TRUE(ParseShellEnvJson(R"(["A","B"])").empty());
+  std::vector<mojom::ShellEnvEntryPtr> env =
+      ParseShellEnvJson(R"({"N":1,"S":"ok","B":true})");
+  ASSERT_EQ(1u, env.size());
+  EXPECT_EQ("S", env[0]->name);
+}
+
 }  // namespace
 }  // namespace nexus

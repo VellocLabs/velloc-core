@@ -99,10 +99,11 @@ bool IsKnownHookShellId(const std::string& shell_id) {
          shell_id == "pwsh" || shell_id == "powershell";
 }
 
-// Parse the hook_env JSON object string into mojo ShellEnvEntry pairs.
-// Invalid / non-object JSON yields an empty list (the hook still runs,
+}  // namespace
+
+// Invalid / non-object JSON yields an empty list (the command still runs,
 // just without the extra env). Non-string values are skipped.
-std::vector<mojom::ShellEnvEntryPtr> ParseHookEnv(const std::string& json) {
+std::vector<mojom::ShellEnvEntryPtr> ParseShellEnvJson(const std::string& json) {
   std::vector<mojom::ShellEnvEntryPtr> out;
   if (json.empty()) {
     return out;
@@ -122,6 +123,8 @@ std::vector<mojom::ShellEnvEntryPtr> ParseHookEnv(const std::string& json) {
   }
   return out;
 }
+
+namespace {
 
 // Ensures `text` is valid UTF-8 (invalid sequences → U+FFFD): base::Value
 // DCHECKs UTF-8, and console code pages (cp1252, cp936) are not.
@@ -612,7 +615,7 @@ void ProcessTool::RunBashOnUI(::nexus::generated::ExecBashInput input,
     hook_options->args = std::move(inv.args);
     hook_options->cwd = cwd;
     hook_options->use_shell = false;
-    hook_options->env = ParseHookEnv(input.hook_env.value_or(std::string()));
+    hook_options->env = ParseShellEnvJson(input.hook_env.value_or(std::string()));
     hook_options->stdin_data = input.hook_stdin.value_or(std::string());
     hook_options->timeout_ms = static_cast<uint32_t>(timeout_ms);
     hook_options->max_output_bytes = static_cast<uint32_t>(kMaxOutputBytes);
@@ -632,6 +635,7 @@ void ProcessTool::RunBashOnUI(::nexus::generated::ExecBashInput input,
   options->command = invocation.command;
   options->args = std::move(invocation.args);
   options->cwd = cwd;
+  options->env = ParseShellEnvJson(input.session_env.value_or(std::string()));
 #if BUILDFLAG(IS_WIN)
   // git-bash is invoked directly (command="bash"); no default-shell wrapper.
   options->use_shell = false;
@@ -810,6 +814,7 @@ void ProcessTool::RunPowerShellOnUI(::nexus::generated::ExecPowerShellInput inpu
   // Prefer PowerShell 7 (pwsh); OnPowerShellForegroundSpawnDone falls back to
   // Windows PowerShell (powershell) if pwsh isn't installed.
   LaunchPowerShellAttempt(input.command, std::move(cwd), timeout_ms, "pwsh",
+                          input.session_env.value_or(std::string()),
                           std::move(done));
 }
 
@@ -817,6 +822,7 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
                                           base::FilePath cwd,
                                           int timeout_ms,
                                           std::string shell_id,
+                                          std::string session_env,
                                           ToolCallback done) {
   if (!launcher_) {
     std::move(done).Reject(kProcessUnavailableCode, base::DictValue());
@@ -831,6 +837,7 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
   options->command = inv.command;
   options->args = std::move(inv.args);
   options->cwd = cwd;
+  options->env = ParseShellEnvJson(session_env);
   options->use_shell = false;
   options->timeout_ms = static_cast<uint32_t>(timeout_ms);
   options->max_output_bytes = static_cast<uint32_t>(kMaxOutputBytes);
@@ -841,7 +848,8 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
       std::move(options),
       base::BindOnce(&ProcessTool::OnPowerShellForegroundSpawnDone,
                      weak_ptr_factory_.GetWeakPtr(), std::move(done), command,
-                     std::move(cwd), timeout_ms, shell_id));
+                     std::move(cwd), timeout_ms, shell_id,
+                     std::move(session_env)));
 }
 
 void ProcessTool::OnPowerShellExecDone(
@@ -850,6 +858,7 @@ void ProcessTool::OnPowerShellExecDone(
     base::FilePath cwd,
     int timeout_ms,
     std::string attempted_shell,
+    std::string session_env,
     base::TimeTicks start_time,
     bool ok,
     mojom::ShellExecResultPtr result,
@@ -863,7 +872,8 @@ void ProcessTool::OnPowerShellExecDone(
       (*error_code == "BINARY_NOT_FOUND" ||
        *error_code == "COMMAND_NOT_ALLOWED")) {
     LaunchPowerShellAttempt(std::move(command), std::move(cwd), timeout_ms,
-                            "powershell", std::move(done));
+                            "powershell", std::move(session_env),
+                            std::move(done));
     return;
   }
 
@@ -882,6 +892,7 @@ void ProcessTool::OnPowerShellForegroundSpawnDone(
     base::FilePath cwd,
     int timeout_ms,
     std::string attempted_shell,
+    std::string session_env,
     bool ok,
     const std::optional<std::string>& shell_id,
     const std::optional<std::string>& error_code,
@@ -891,7 +902,8 @@ void ProcessTool::OnPowerShellForegroundSpawnDone(
       (*error_code == "BINARY_NOT_FOUND" ||
        *error_code == "COMMAND_NOT_ALLOWED")) {
     LaunchPowerShellAttempt(std::move(command), std::move(cwd), timeout_ms,
-                            "powershell", std::move(done));
+                            "powershell", std::move(session_env),
+                            std::move(done));
     return;
   }
   OnForegroundSpawnDone(std::move(done), std::move(command), base::TimeTicks::Now(),

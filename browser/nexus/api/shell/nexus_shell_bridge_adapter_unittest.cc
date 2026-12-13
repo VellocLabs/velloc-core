@@ -200,6 +200,76 @@ TEST_F(NexusShellBridgeAdapterTest, EnvSecretPlaceholdersResolveOrRefuse) {
   EXPECT_EQ(delegate_.last_error_code, "SHELL_UNAVAILABLE");
 }
 
+// A `spawn` payload for `cmd /c echo` with `confinement` as given.
+base::DictValue ConfinedSpawnPayload(base::DictValue confinement) {
+  base::DictValue payload;
+  payload.Set("file", "cmd");
+  base::ListValue args;
+  args.Append("/c");
+  args.Append("echo nexus-confined");
+  payload.Set("args", std::move(args));
+  payload.Set("confinement", std::move(confinement));
+  return payload;
+}
+
+base::DictValue ConfinementInput(const std::string& level,
+                                 const std::string& root,
+                                 const std::string& session_id) {
+  base::DictValue confinement;
+  confinement.Set("level", level);
+  confinement.Set("workspace_root", root);
+  confinement.Set("session_id", session_id);
+  return confinement;
+}
+
+TEST_F(NexusShellBridgeAdapterTest, SpawnRefusesAMalformedConfinement) {
+  Dispatch("spawn", ConfinedSpawnPayload(ConfinementInput(
+                        "strict", "C:\\work\\project", "session-1")));
+  EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+  Dispatch("spawn", ConfinedSpawnPayload(ConfinementInput(
+                        "workspace-write", "project", "session-1")));
+  EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+  Dispatch("spawn", ConfinedSpawnPayload(ConfinementInput(
+                        "workspace-write", "C:\\work\\project", "")));
+  EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+  EXPECT_EQ(delegate_.error_count, 3);
+  EXPECT_EQ(delegate_.success_count, 0);
+
+  // A well-formed policy passes validation; with no profile the call then
+  // stops at the missing shell service.
+  Dispatch("spawn", ConfinedSpawnPayload(ConfinementInput(
+                        "workspace-write", "C:\\work\\project",
+                        "session-1")));
+  EXPECT_NE(delegate_.last_error_code, "INVALID_ARGS");
+}
+
+// The policy on a spawn is the one the service acts on: a workspace that
+// was never prepared is refused, and the child is not started unconfined.
+TEST_F(NexusShellBridgeAdapterTest, SpawnHandsTheConfinementToTheService) {
+  mojo::PendingRemote<mojom::NexusShellService> service_remote;
+  NexusShellServiceImpl service(
+      service_remote.InitWithNewPipeAndPassReceiver());
+  RecordingDelegate delegate;
+  auto adapter = std::make_unique<NexusShellBridgeAdapter>(&delegate, nullptr);
+  adapter->SetShellServiceForTesting(std::move(service_remote));
+
+  base::ScopedTempDir root;
+  ASSERT_TRUE(root.CreateUniqueTempDir());
+  base::DictValue payload = ConfinedSpawnPayload(ConfinementInput(
+      "workspace-write", root.GetPath().AsUTF8Unsafe(), "session-adapter"));
+  payload.Set("cwd", root.GetPath().AsUTF8Unsafe());
+  DispatchTo(*adapter, "spawn", std::move(payload));
+  ASSERT_TRUE(WaitUntil(base::BindRepeating(
+      [](RecordingDelegate* d) {
+        return d->success_count + d->error_count > 0;
+      },
+      &delegate)))
+      << "the spawn never answered";
+  EXPECT_EQ(delegate.success_count, 0);
+  EXPECT_EQ(delegate.last_error_code, "WORKSPACE_NOT_PREPARED")
+      << delegate.last_error_message;
+}
+
 // A pty child is interactive: the one-shot stdin inputs and `persist` make
 // no sense with it and are refused before anything is launched.
 TEST_F(NexusShellBridgeAdapterTest, PtyRefusesPersistAndStdinInputs) {

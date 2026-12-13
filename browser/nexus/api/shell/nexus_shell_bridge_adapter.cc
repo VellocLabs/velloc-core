@@ -21,6 +21,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "custom_browser/browser/nexus/api/secrets/nexus_secret_store.h"
+#include "custom_browser/browser/nexus/api/shell/confinement_policy_input.h"
 #include "custom_browser/browser/nexus/api/shell/nexus_persistent_shells.h"
 #include "custom_browser/browser/nexus/mojom/nexus_shell.mojom.h"
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
@@ -238,6 +239,18 @@ void NexusShellBridgeAdapter::HandleSpawnOnUI(
       }
       options->env.push_back(std::move(env_entry));
     }
+  }
+  // Security: a confined start is the service's to make or refuse; a
+  // malformed policy never falls back to an unconfined child (advertised as
+  // shell.spawn.confinement).
+  if (input.confinement.has_value()) {
+    ConfinementPolicyInput confinement =
+        ReadConfinementPolicyInput(*input.confinement);
+    if (!confinement.ok) {
+      std::move(done).InvalidArgs(std::move(confinement.error));
+      return;
+    }
+    options->confinement = std::move(confinement.policy);
   }
   // `stdin_data` / `timeout_ms` / `max_output_bytes` are ignored by the
   // streaming path (RunStreamSpawn): the controller drives stdin and the

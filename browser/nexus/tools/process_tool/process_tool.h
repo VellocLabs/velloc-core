@@ -29,6 +29,30 @@ namespace nexus {
 // skipped.
 std::vector<mojom::ShellEnvEntryPtr> ParseShellEnvJson(const std::string& json);
 
+// The options of one foreground shell command for NexusShellService: `command`
+// with `args` in `cwd`, `session_env_json` laid over the environment, the
+// tool's output cap, and a copy of `confinement` when the call is confined
+// (F-44). Null `confinement`: the child runs unconfined.
+mojom::ShellSpawnOptionsPtr BuildForegroundShellOptions(
+    std::string command,
+    std::vector<std::string> args,
+    const base::FilePath& cwd,
+    const std::string& session_env_json,
+    int timeout_ms,
+    bool use_shell,
+    const mojom::ConfinementPolicyPtr& confinement);
+
+// Reads the optional `confinement` input of a shell tool call into `*policy`
+// (null when absent or level "none"). `hook_run`: the call is a hook run,
+// which takes no policy.
+// Security: a malformed value, or a policy on a hook run, rejects `*done`
+// with invalid_args and returns false; the command never runs unconfined
+// instead.
+bool TakeShellToolConfinement(const std::optional<base::DictValue>& input,
+                              bool hook_run,
+                              mojom::ConfinementPolicyPtr* policy,
+                              ToolCallback* done);
+
 class NexusShellServiceLauncher;
 class ToolSession;  // for CategoryAccessor specialization below
 
@@ -138,6 +162,7 @@ class ProcessTool : public ToolBase {
                                int timeout_ms,
                                std::string shell_id,
                                std::string session_env,
+                               ::nexus::mojom::ConfinementPolicyPtr confinement,
                                ToolCallback done);
 
   // Mojo callback for a PowerShell attempt. If `pwsh` wasn't found, retries
@@ -149,6 +174,7 @@ class ProcessTool : public ToolBase {
                             int timeout_ms,
                             std::string attempted_shell,
                             std::string session_env,
+                            ::nexus::mojom::ConfinementPolicyPtr confinement,
                             base::TimeTicks start_time,
                             bool ok,
                             ::nexus::mojom::ShellExecResultPtr result,
@@ -166,6 +192,7 @@ class ProcessTool : public ToolBase {
                                        int timeout_ms,
                                        std::string attempted_shell,
                                        std::string session_env,
+                                       ::nexus::mojom::ConfinementPolicyPtr confinement,
                                        bool ok,
                                        const std::optional<std::string>& shell_id,
                                        const std::optional<std::string>& error_code,

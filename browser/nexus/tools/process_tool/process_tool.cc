@@ -20,6 +20,7 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
+#include "custom_browser/browser/nexus/api/shell/confinement_policy_input.h"
 #include "custom_browser/browser/nexus/tools/nexus_ripgrep_runner.h"
 #include "custom_browser/browser/nexus/tools/process_tool/nexus_shell_service_launcher.h"
 #include "custom_browser/browser/nexus/tools/tool_session.h"
@@ -122,6 +123,46 @@ std::vector<mojom::ShellEnvEntryPtr> ParseShellEnvJson(const std::string& json) 
     }
   }
   return out;
+}
+
+mojom::ShellSpawnOptionsPtr BuildForegroundShellOptions(
+    std::string command,
+    std::vector<std::string> args,
+    const base::FilePath& cwd,
+    const std::string& session_env_json,
+    int timeout_ms,
+    bool use_shell,
+    const mojom::ConfinementPolicyPtr& confinement) {
+  auto options = mojom::ShellSpawnOptions::New();
+  options->command = std::move(command);
+  options->args = std::move(args);
+  options->cwd = cwd;
+  options->env = ParseShellEnvJson(session_env_json);
+  options->use_shell = use_shell;
+  options->timeout_ms = static_cast<uint32_t>(timeout_ms);
+  options->max_output_bytes = static_cast<uint32_t>(kMaxOutputBytes);
+  if (confinement) {
+    options->confinement = confinement.Clone();
+  }
+  return options;
+}
+
+bool TakeShellToolConfinement(const std::optional<base::DictValue>& input,
+                              bool hook_run,
+                              mojom::ConfinementPolicyPtr* policy,
+                              ToolCallback* done) {
+  if (!input.has_value()) {
+    return true;
+  }
+  ConfinementPolicyInput read = ReadConfinementPolicyInput(*input);
+  if (!read.ok || (hook_run && read.policy)) {
+    base::DictValue params;
+    params.Set("reason", "confinement_invalid");
+    std::move(*done).Reject("invalid_args", std::move(params));
+    return false;
+  }
+  *policy = std::move(read.policy);
+  return true;
 }
 
 namespace {
@@ -566,6 +607,13 @@ void ProcessTool::RunBashOnUI(::nexus::generated::ExecBashInput input,
     std::move(done).Reject(kBackgroundUnsupportedCode, base::DictValue());
     return;
   }
+  mojom::ConfinementPolicyPtr confinement;
+  if (!TakeShellToolConfinement(
+          input.confinement,
+          input.hook_shell.has_value() && IsKnownHookShellId(*input.hook_shell),
+          &confinement, &done)) {
+    return;
+  }
 
   ToolSession* session = GetSession();
   // Per-call cwd override: a worktree-isolated subagent sets `cwd` so its
@@ -631,20 +679,17 @@ void ProcessTool::RunBashOnUI(::nexus::generated::ExecBashInput input,
 
   ShellInvocation invocation = BuildShellInvocation(input.command);
 
-  auto options = mojom::ShellSpawnOptions::New();
-  options->command = invocation.command;
-  options->args = std::move(invocation.args);
-  options->cwd = cwd;
-  options->env = ParseShellEnvJson(input.session_env.value_or(std::string()));
 #if BUILDFLAG(IS_WIN)
   // git-bash is invoked directly (command="bash"); no default-shell wrapper.
-  options->use_shell = false;
+  const bool use_shell = false;
 #else
   // POSIX: run through the resolved default shell (unchanged behaviour).
-  options->use_shell = true;
+  const bool use_shell = true;
 #endif
-  options->timeout_ms = static_cast<uint32_t>(timeout_ms);
-  options->max_output_bytes = static_cast<uint32_t>(kMaxOutputBytes);
+  mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
+      std::move(invocation.command), std::move(invocation.args), cwd,
+      input.session_env.value_or(std::string()), timeout_ms, use_shell,
+      confinement);
   // Foreground Bash uses Spawn + ReadBackgroundOutput polling so it can emit
   // live progress; `timeout_ms` is the utility's hard kill. (The old
   // auto-background-on-timeout handoff is gone with the host registry: the
@@ -778,6 +823,11 @@ void ProcessTool::RunPowerShellOnUI(::nexus::generated::ExecPowerShellInput inpu
     std::move(done).Reject(kBackgroundUnsupportedCode, base::DictValue());
     return;
   }
+  mojom::ConfinementPolicyPtr confinement;
+  if (!TakeShellToolConfinement(input.confinement, /*hook_run=*/false,
+                                &confinement, &done)) {
+    return;
+  }
 
   ToolSession* session = GetSession();
   // Per-call cwd override: a worktree-isolated subagent sets `cwd` so its
@@ -815,7 +865,7 @@ void ProcessTool::RunPowerShellOnUI(::nexus::generated::ExecPowerShellInput inpu
   // Windows PowerShell (powershell) if pwsh isn't installed.
   LaunchPowerShellAttempt(input.command, std::move(cwd), timeout_ms, "pwsh",
                           input.session_env.value_or(std::string()),
-                          std::move(done));
+                          std::move(confinement), std::move(done));
 }
 
 void ProcessTool::LaunchPowerShellAttempt(std::string command,
@@ -823,6 +873,7 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
                                           int timeout_ms,
                                           std::string shell_id,
                                           std::string session_env,
+                                          mojom::ConfinementPolicyPtr confinement,
                                           ToolCallback done) {
   if (!launcher_) {
     std::move(done).Reject(kProcessUnavailableCode, base::DictValue());
@@ -833,14 +884,11 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
   // directly (use_shell=false) — same builder as the command-hook path.
   ShellInvocation inv = BuildHookShellInvocation(shell_id, command);
 
-  auto options = mojom::ShellSpawnOptions::New();
-  options->command = inv.command;
-  options->args = std::move(inv.args);
-  options->cwd = cwd;
-  options->env = ParseShellEnvJson(session_env);
-  options->use_shell = false;
-  options->timeout_ms = static_cast<uint32_t>(timeout_ms);
-  options->max_output_bytes = static_cast<uint32_t>(kMaxOutputBytes);
+  // The options hold their own copy of the policy; the callback keeps this
+  // one for the fallback attempt.
+  mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
+      std::move(inv.command), std::move(inv.args), cwd, session_env,
+      timeout_ms, /*use_shell=*/false, confinement);
 
   mojo::Remote<mojom::NexusShellService>& remote = launcher_->GetService();
 
@@ -849,7 +897,7 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
       base::BindOnce(&ProcessTool::OnPowerShellForegroundSpawnDone,
                      weak_ptr_factory_.GetWeakPtr(), std::move(done), command,
                      std::move(cwd), timeout_ms, shell_id,
-                     std::move(session_env)));
+                     std::move(session_env), std::move(confinement)));
 }
 
 void ProcessTool::OnPowerShellExecDone(
@@ -859,6 +907,7 @@ void ProcessTool::OnPowerShellExecDone(
     int timeout_ms,
     std::string attempted_shell,
     std::string session_env,
+    mojom::ConfinementPolicyPtr confinement,
     base::TimeTicks start_time,
     bool ok,
     mojom::ShellExecResultPtr result,
@@ -873,7 +922,7 @@ void ProcessTool::OnPowerShellExecDone(
        *error_code == "COMMAND_NOT_ALLOWED")) {
     LaunchPowerShellAttempt(std::move(command), std::move(cwd), timeout_ms,
                             "powershell", std::move(session_env),
-                            std::move(done));
+                            std::move(confinement), std::move(done));
     return;
   }
 
@@ -893,6 +942,7 @@ void ProcessTool::OnPowerShellForegroundSpawnDone(
     int timeout_ms,
     std::string attempted_shell,
     std::string session_env,
+    mojom::ConfinementPolicyPtr confinement,
     bool ok,
     const std::optional<std::string>& shell_id,
     const std::optional<std::string>& error_code,
@@ -903,7 +953,7 @@ void ProcessTool::OnPowerShellForegroundSpawnDone(
        *error_code == "COMMAND_NOT_ALLOWED")) {
     LaunchPowerShellAttempt(std::move(command), std::move(cwd), timeout_ms,
                             "powershell", std::move(session_env),
-                            std::move(done));
+                            std::move(confinement), std::move(done));
     return;
   }
   OnForegroundSpawnDone(std::move(done), std::move(command), base::TimeTicks::Now(),

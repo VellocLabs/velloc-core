@@ -16,14 +16,19 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "base/values.h"
 #include "custom_browser/browser/nexus/api/exec/exec_api.gen.h"
 #include "custom_browser/browser/nexus/api/files/files_api.gen.h"
+#include "custom_browser/browser/nexus/api/shell/confinement_policy_input.h"
 #include "custom_browser/browser/nexus/tools/nexus_ripgrep_runner.h"
 #include "custom_browser/browser/nexus/tools/nexus_tool_callback.h"
 #include "custom_browser/browser/nexus/tools/tool_session.h"
+#include "custom_browser/utility/nexus/shell/nexus_shell_service_impl.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -541,6 +546,151 @@ TEST(ProcessToolEnvTest, AnythingElseYieldsNoEntries) {
       ParseShellEnvJson(R"({"N":1,"S":"ok","B":true})");
   ASSERT_EQ(1u, env.size());
   EXPECT_EQ("S", env[0]->name);
+}
+
+}  // namespace
+}  // namespace nexus
+
+// =============================================================================
+// Confinement policy on a foreground shell command (F-44)
+// =============================================================================
+
+namespace nexus {
+namespace {
+
+mojom::ConfinementPolicyPtr PolicyFor(const base::FilePath& root) {
+  base::DictValue input;
+  input.Set("level", "workspace-write");
+  input.Set("workspace_root", root.AsUTF8Unsafe());
+  input.Set("session_id", "session-tool");
+  ConfinementPolicyInput read = ReadConfinementPolicyInput(input);
+  EXPECT_TRUE(read.ok) << read.error;
+  return std::move(read.policy);
+}
+
+TEST(ProcessToolConfinementTest, OptionsCarryACopyOfThePolicy) {
+  const base::FilePath root(FILE_PATH_LITERAL("C:\\work\\project"));
+  const mojom::ConfinementPolicyPtr policy = PolicyFor(root);
+  ASSERT_TRUE(policy);
+  const mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
+      "pwsh", {"-NoProfile", "-Command", "mkdir build"}, root,
+      "{\"A\":\"1\"}", 5000, /*use_shell=*/false, policy);
+  ASSERT_TRUE(options->confinement);
+  EXPECT_EQ(options->confinement->level,
+            mojom::ConfinementLevel::kWorkspaceWrite);
+  EXPECT_EQ(options->confinement->workspace_root, root);
+  EXPECT_EQ(options->confinement->session_id, "session-tool");
+  // The caller keeps its own policy for a second attempt.
+  EXPECT_TRUE(policy);
+  EXPECT_EQ(options->command, "pwsh");
+  EXPECT_EQ(options->cwd, root);
+  EXPECT_EQ(options->timeout_ms, 5000u);
+  ASSERT_EQ(options->env.size(), 1u);
+  EXPECT_EQ(options->env[0]->name, "A");
+  EXPECT_FALSE(options->use_shell);
+}
+
+TEST(ProcessToolConfinementTest, NoPolicyLeavesTheOptionsUnconfined) {
+  const base::FilePath root(FILE_PATH_LITERAL("C:\\work\\project"));
+  const mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
+      "bash", {"-c", "ls"}, root, std::string(), 5000, /*use_shell=*/false,
+      nullptr);
+  EXPECT_FALSE(options->confinement);
+}
+
+base::DictValue PolicyInput(const std::string& level) {
+  base::DictValue input;
+  input.Set("level", level);
+  input.Set("workspace_root", "C:\\work\\project");
+  input.Set("session_id", "session-tool");
+  return input;
+}
+
+TEST(ProcessToolConfinementTest, AMalformedPolicyRejectsTheCall) {
+  RejectRecord record;
+  ToolCallback done = RecordReject(&record);
+  mojom::ConfinementPolicyPtr policy;
+  EXPECT_FALSE(TakeShellToolConfinement(PolicyInput("strict"),
+                                        /*hook_run=*/false, &policy, &done));
+  EXPECT_TRUE(record.rejected);
+  EXPECT_EQ(record.code, "invalid_args");
+  const std::string* reason = record.params.FindString("reason");
+  ASSERT_TRUE(reason);
+  EXPECT_EQ(*reason, "confinement_invalid");
+  EXPECT_FALSE(policy);
+}
+
+TEST(ProcessToolConfinementTest, AHookRunTakesNoPolicy) {
+  RejectRecord refused;
+  ToolCallback refused_done = RecordReject(&refused);
+  mojom::ConfinementPolicyPtr policy;
+  EXPECT_FALSE(TakeShellToolConfinement(PolicyInput("workspace-write"),
+                                        /*hook_run=*/true, &policy,
+                                        &refused_done));
+  EXPECT_TRUE(refused.rejected);
+  EXPECT_EQ(refused.code, "invalid_args");
+  EXPECT_FALSE(policy);
+
+  // Level "none" is no policy, so a hook run takes it.
+  RejectRecord taken;
+  ToolCallback taken_done = RecordReject(&taken);
+  EXPECT_TRUE(TakeShellToolConfinement(PolicyInput("none"), /*hook_run=*/true,
+                                       &policy, &taken_done));
+  EXPECT_FALSE(taken.rejected);
+  EXPECT_FALSE(policy);
+}
+
+TEST(ProcessToolConfinementTest, AWellFormedOrAbsentPolicyIsTaken) {
+  RejectRecord record;
+  ToolCallback done = RecordReject(&record);
+  mojom::ConfinementPolicyPtr policy;
+  EXPECT_TRUE(TakeShellToolConfinement(std::nullopt, /*hook_run=*/false,
+                                       &policy, &done));
+  EXPECT_FALSE(policy);
+  EXPECT_TRUE(TakeShellToolConfinement(PolicyInput("workspace-write"),
+                                       /*hook_run=*/false, &policy, &done));
+  ASSERT_TRUE(policy);
+  EXPECT_EQ(policy->session_id, "session-tool");
+  EXPECT_FALSE(record.rejected);
+}
+
+// The policy on the options is the one the service acts on: a workspace
+// that was never prepared is refused, where the same command without a
+// policy runs.
+TEST(ProcessToolConfinementTest, ThePolicyReachesTheShellService) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+
+  auto run = [&](const mojom::ConfinementPolicyPtr& policy, bool* ok,
+                 std::string* code) {
+    base::RunLoop loop;
+    remote->Exec(
+        BuildForegroundShellOptions("cmd", {"/C", "echo nexus-policy"},
+                                    tmp.GetPath(), std::string(), 10000,
+                                    /*use_shell=*/false, policy),
+        base::BindLambdaForTesting(
+            [&](bool exec_ok, mojom::ShellExecResultPtr /*result*/,
+                const std::optional<std::string>& error_code,
+                const std::optional<std::string>& /*error_message*/,
+                const std::optional<std::string>& /*install_hint*/) {
+              *ok = exec_ok;
+              *code = error_code.value_or(std::string());
+              loop.Quit();
+            }));
+    loop.Run();
+  };
+
+  bool ok = false;
+  std::string code;
+  run(nullptr, &ok, &code);
+  EXPECT_TRUE(ok) << code;
+
+  run(PolicyFor(tmp.GetPath()), &ok, &code);
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(code, "WORKSPACE_NOT_PREPARED");
 }
 
 }  // namespace

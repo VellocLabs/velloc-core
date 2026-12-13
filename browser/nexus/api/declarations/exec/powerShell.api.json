@@ -33,6 +33,12 @@
       "name": "session_env",
       "type": "string",
       "required": false
+    },
+    {
+      "name": "confinement",
+      "type": "object",
+      "required": false,
+      "description": "{ level, workspace_root, session_id }: run the command confined (F-44). level is none, read-only or workspace-write; workspace_root is absolute; session_id is non-empty. A malformed value is invalid_args (reason confinement_invalid); a confined start the host cannot make fails and is never run unconfined instead. Advertised as exec.confinement: an older host would ignore the field and run the command unconfined, so the guest must not send it unless that entry is present."
     }
   ],
   "errors": [

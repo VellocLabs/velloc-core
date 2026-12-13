@@ -17,11 +17,15 @@ namespace {
 
 constexpr char kHostKind[] = "nexus";
 
-constexpr std::array<const char*, 15> kBridgeCapabilities = {
+constexpr std::array<const char*, 16> kBridgeCapabilities = {
     "fs",
     "model",
     "ui",
     "shell",
+    // The shell write sandbox: the backend description and the workspace
+    // operations (F-44). Additive: the runtime calls it only when advertised,
+    // and refuses a confined command on a host without it.
+    "confinement",
     // The host actions behind the browser tools (navigate, click,
     // screenshot, …); the runtime defines the tools themselves. Always
     // advertised: the adapter is unconditionally constructed by
@@ -145,6 +149,12 @@ constexpr auto kNativePrimitives = std::to_array<const char*>({
     // variables for a foreground command, not a hook run (an older host
     // would ignore the input and run the command without them).
     "exec.sessionEnv",
+    // exec.bash / exec.powerShell confinement: the command runs under the
+    // policy the guest hands over (an older host would ignore the input and
+    // run the command unconfined).
+    "exec.confinement",
+    // shell.spawn confinement: the same for a spawned child.
+    "shell.spawn.confinement",
     // ui.openExternal: an http/https URL in the default browser (an older
     // host has no such action).
     "ui.openExternal",

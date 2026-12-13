@@ -110,6 +110,22 @@ TEST(NexusHostManifestTest, HostEnvironmentOmitsUnknownFacts) {
   EXPECT_EQ(dict->FindDict("shells")->FindBool("bash"), false);
 }
 
+// The runtime asks for the sandbox backend only on a host that lists the
+// capability, and the same host lists the policy inputs that go with it.
+TEST(NexusHostManifestTest, ListsTheShellSandboxSurface) {
+  const base::DictValue manifest =
+      BuildNexusHostManifest(base::DictValue(), NexusHostFeatures());
+  const base::ListValue* capabilities = manifest.FindList("capabilities");
+  ASSERT_TRUE(capabilities);
+  EXPECT_TRUE(capabilities->contains("confinement"));
+  EXPECT_TRUE(capabilities->contains("shell"));
+  EXPECT_TRUE(capabilities->contains("exec"));
+  const base::ListValue* primitives = manifest.FindList("primitives");
+  ASSERT_TRUE(primitives);
+  EXPECT_TRUE(primitives->contains("exec.confinement"));
+  EXPECT_TRUE(primitives->contains("shell.spawn.confinement"));
+}
+
 // The existing keys are unchanged by the environment.
 TEST(NexusHostManifestTest, HostEnvironmentLeavesTheOtherKeysAlone) {
   NexusHostEnvironment environment;

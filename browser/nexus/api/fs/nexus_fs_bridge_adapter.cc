@@ -698,9 +698,11 @@ void NexusFsBridgeAdapter::HandleWatchOnUI(
                                 weak_factory_.GetWeakPtr())));
   }
 
-  base::FilePath path = base::FilePath::FromUTF8Unsafe(input.path);
-  if (!path.IsAbsolute()) {
-    path = base::FilePath::FromUTF8Unsafe(fs_host_->Cwd()).Append(path);
+  const base::FilePath path = ResolveHostPath(
+      base::FilePath::FromUTF8Unsafe(fs_host_->Cwd()), input.path);
+  if (path.empty()) {
+    std::move(done).Error("FS_ERROR", "fs.watch failed");
+    return;
   }
   const std::string watch_id =
       base::StringPrintf("w%" PRIu64, ++next_watch_seq_);

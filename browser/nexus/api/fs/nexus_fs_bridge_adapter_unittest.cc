@@ -526,5 +526,31 @@ TEST(NexusFsBridgeAdapterTest, UnwatchIsIdempotentAndTheCapHolds) {
             NexusFsBridgeAdapter::kMaxWatches - 1);
 }
 
+#if BUILDFLAG(IS_WIN)
+// A rooted path with no drive is not watched as a path under the host
+// directory, where `q` exists.
+TEST(NexusFsBridgeAdapterTest, WatchRefusesARootedPathWithNoDrive) {
+  content::BrowserTaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  ASSERT_TRUE(base::CreateDirectory(temp_dir.GetPath().AppendASCII("q")));
+  RecordingDelegate delegate;
+  auto adapter =
+      std::make_unique<NexusFsBridgeAdapter>(&delegate, temp_dir.GetPath());
+  adapter->set_force_poll_for_testing(true);
+  task_environment.RunUntilIdle();
+
+  base::DictValue payload;
+  payload.Set("path", "/q");
+  EXPECT_TRUE(
+      adapter->Dispatch("watch", "req", FsRoute("watch"), payload, {}));
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(delegate.success_count, 0);
+  EXPECT_EQ(delegate.error_count, 1);
+  EXPECT_EQ(delegate.last_error_code, "FS_ERROR");
+  EXPECT_EQ(adapter->watch_count_for_testing(), 0u);
+}
+#endif  // BUILDFLAG(IS_WIN)
+
 }  // namespace
 }  // namespace nexus

@@ -45,15 +45,9 @@ namespace nexus {
 
 namespace {
 
-// Resolve a guest-supplied path against the host's cwd. Absolute paths
-// pass through; relative paths are appended.
 base::FilePath ResolvePath(const base::FilePath& cwd,
                            const std::string& path_str) {
-  const base::FilePath requested = base::FilePath::FromUTF8Unsafe(path_str);
-  if (requested.IsAbsolute()) {
-    return requested;
-  }
-  return cwd.Append(requested);
+  return ResolveHostPath(cwd, path_str);
 }
 
 // `absolute` with its links resolved (base::NormalizeFilePath), or empty when
@@ -63,6 +57,9 @@ base::FilePath ResolvePath(const base::FilePath& cwd,
 // A missing tail that climbs (`..`) or names `.` is refused: which directory it
 // lands in depends on the links it would cross, so it cannot be appended.
 base::FilePath ResolveLinks(const base::FilePath& absolute) {
+  if (absolute.empty()) {
+    return base::FilePath();
+  }
   base::FilePath existing = absolute.StripTrailingSeparators();
   std::vector<base::FilePath::StringType> missing_tail;
   while (!base::PathExists(existing)) {
@@ -208,6 +205,19 @@ std::string FsFailureMessage(base::File::Error error) {
       return "EUNKNOWN: filesystem operation failed (error " +
              base::NumberToString(static_cast<int>(error)) + ")";
   }
+}
+
+base::FilePath ResolveHostPath(const base::FilePath& cwd,
+                               const std::string& path) {
+  const base::FilePath requested = base::FilePath::FromUTF8Unsafe(path);
+  if (requested.IsAbsolute()) {
+    return requested;
+  }
+  if (!requested.empty() &&
+      base::FilePath::IsSeparator(requested.value().front())) {
+    return base::FilePath();
+  }
+  return cwd.Append(requested);
 }
 
 std::string FsFailureCode(base::File::Error error) {
@@ -847,6 +857,10 @@ NexusFsHost::SimpleResult NexusFsHost::Symlink(const std::string& target,
     result.error = "EINVAL: the link target is empty";
     return result;
   }
+  if (link.empty()) {
+    result.error = "EINVAL: the link path names no location";
+    return result;
+  }
   base::File::Info existing;
   if (base::GetFileInfo(link, &existing)) {
     result.error = "EEXIST: the link path already exists";
@@ -999,7 +1013,7 @@ NexusFsHost::SimpleResult NexusFsHost::Rename(
     result.error = "Destination already exists";
     return result;
   }
-  if (!base::Move(resolved_old, resolved_new)) {
+  if (resolved_new.empty() || !base::Move(resolved_old, resolved_new)) {
     result.error = "Failed to move path";
     return result;
   }
@@ -1012,6 +1026,11 @@ NexusFsHost::SimpleResult NexusFsHost::Rm(const std::string& path,
                                           bool force) const {
   SimpleResult result;
   const base::FilePath resolved = ResolvePath(cwd_, path);
+  // A path that names nothing is not "already gone": `force` does not apply.
+  if (resolved.empty()) {
+    result.error = "Failed to remove path";
+    return result;
+  }
 
   if (!base::PathExists(resolved)) {
     result.success = force;
@@ -1035,7 +1054,9 @@ NexusFsHost::SimpleResult NexusFsHost::Rm(const std::string& path,
 
 NexusFsHost::SimpleResult NexusFsHost::Unlink(const std::string& path) const {
   SimpleResult result;
-  if (!base::DeleteFile(ResolvePath(cwd_, path))) {
+  const base::FilePath resolved = ResolvePath(cwd_, path);
+  // base::DeleteFile reports an empty path as deleted.
+  if (resolved.empty() || !base::DeleteFile(resolved)) {
     result.error = "Failed to unlink path";
     return result;
   }
@@ -1054,6 +1075,11 @@ NexusFsHost::RealpathResult NexusFsHost::Realpath(const std::string& path,
                                                   bool resolve_links) const {
   RealpathResult result;
   const base::FilePath resolved = ResolvePath(cwd_, path);
+  // base::MakeAbsoluteFilePath answers the process directory for an empty path.
+  if (resolved.empty()) {
+    result.error = "Failed to resolve canonical path";
+    return result;
+  }
 
   // base::MakeAbsoluteFilePath returns an empty FilePath on failure
   // (target missing, permission denied, broken symlink loop). It

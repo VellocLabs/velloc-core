@@ -983,5 +983,93 @@ TEST(NexusFsHostTest, SymlinkThenReadlinkRoundTrips) {
   EXPECT_EQ(plain.error.rfind("EINVAL:", 0), 0u) << plain.error;
 }
 
+// ---- guest path resolution -------------------------------------------------
+
+TEST(NexusFsHostTest, ResolveHostPathAppendsRelativeAndKeepsAbsolute) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath cwd = temp_dir.GetPath();
+
+  EXPECT_EQ(cwd.AppendASCII("b.txt"), ResolveHostPath(cwd, "b.txt"));
+  EXPECT_EQ(cwd.Append(FILE_PATH_LITERAL("a/b.txt")),
+            ResolveHostPath(cwd, "a/b.txt"));
+  const base::FilePath absolute = cwd.AppendASCII("elsewhere.txt");
+  EXPECT_EQ(absolute, ResolveHostPath(cwd, absolute.AsUTF8Unsafe()));
+}
+
+#if BUILDFLAG(IS_WIN)
+TEST(NexusFsHostTest, ResolveHostPathRefusesARootedPathWithNoDrive) {
+  const base::FilePath cwd(FILE_PATH_LITERAL("C:\\host"));
+  EXPECT_TRUE(ResolveHostPath(cwd, "/q/zz/a.txt").empty());
+  EXPECT_TRUE(ResolveHostPath(cwd, "\\q\\zz\\a.txt").empty());
+  EXPECT_TRUE(ResolveHostPath(cwd, "/").empty());
+  EXPECT_EQ(base::FilePath(FILE_PATH_LITERAL("//server/share/a.txt")),
+            ResolveHostPath(cwd, "//server/share/a.txt"));
+  EXPECT_EQ(base::FilePath(FILE_PATH_LITERAL("D:/q/a.txt")),
+            ResolveHostPath(cwd, "D:/q/a.txt"));
+}
+
+// A rooted path with no drive must not be read as a path under the host
+// directory: `q/zz` exists there, so each call below would reach it if it were.
+TEST(NexusFsHostTest, RootedPathWithNoDriveNeverReachesTheHostDirectory) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath under = temp_dir.GetPath().AppendASCII("q").AppendASCII("zz");
+  ASSERT_TRUE(base::CreateDirectory(under));
+  ASSERT_TRUE(base::WriteFile(under.AppendASCII("keep.txt"), "kept"));
+  auto host = MakeHost(temp_dir.GetPath());
+
+  EXPECT_FALSE(host->WriteFile("/q/zz/new.txt", Bytes("x"), false).success);
+  EXPECT_FALSE(host->AppendFile("/q/zz/new.txt", Bytes("x")).success);
+  EXPECT_FALSE(host->Mkdir("/q/zz/sub").success);
+  EXPECT_FALSE(host->CopyFile("/q/zz/keep.txt", "copy.txt", false).success);
+  EXPECT_FALSE(host->CopyFile("q/zz/keep.txt", "/q/zz/copy.txt", false).success);
+  EXPECT_FALSE(host->Rename("/q/zz/keep.txt", "moved.txt").success);
+  EXPECT_FALSE(host->Rename("q/zz/keep.txt", "/q/zz/moved.txt").success);
+  EXPECT_FALSE(host->Unlink("/q/zz/keep.txt").success);
+  EXPECT_FALSE(host->Rm("/q/zz", true, false).success);
+  EXPECT_FALSE(host->Rm("/q/zz", true, true).success);
+  EXPECT_FALSE(host->Rename("q/zz", "/q/moved").success);
+  EXPECT_FALSE(host->Symlink("keep.txt", "/q/zz/link.txt").success);
+  EXPECT_FALSE(host->Chmod("/q/zz/keep.txt", 0644).success);
+
+  EXPECT_FALSE(host->Readlink("/q/zz/keep.txt").success);
+  EXPECT_FALSE(host->ReadRange("/q/zz/keep.txt", 0, 4).success);
+  EXPECT_FALSE(host->ReaddirTree("/q", 4, 100).success);
+  NexusFsHost::StatBatchResult batch = host->StatBatch({"/q/zz/keep.txt"});
+  ASSERT_EQ(1u, batch.rows.size());
+  EXPECT_TRUE(batch.rows[0].GetDict().Find("stat")->is_none());
+  NexusFsHost::ReadBatchItem item;
+  item.path = "/q/zz/keep.txt";
+  NexusFsHost::ReadBatchResult read_batch =
+      host->ReadBatch({item}, 1024, 1024);
+  ASSERT_EQ(1u, read_batch.entries.size());
+  EXPECT_EQ(false, read_batch.entries[0].GetDict().FindBool("ok"));
+
+  EXPECT_FALSE(host->Stat("/q/zz/keep.txt").success);
+  EXPECT_FALSE(host->Exists("/q/zz/keep.txt").exists);
+  EXPECT_FALSE(host->Readdir("/q/zz").success);
+  EXPECT_FALSE(host->ReadFile("/q/zz/keep.txt").success);
+  EXPECT_FALSE(host->Realpath("/q/zz", /*resolve_links=*/false).success);
+  EXPECT_FALSE(host->Realpath("/q/zz", /*resolve_links=*/true).success);
+  EXPECT_FALSE(host->Realpath("/q/zz/not-yet", /*resolve_links=*/true).success);
+
+  // Nothing under the host directory changed.
+  base::FileEnumerator entries(temp_dir.GetPath(), true,
+                               base::FileEnumerator::FILES |
+                                   base::FileEnumerator::DIRECTORIES);
+  std::vector<base::FilePath> found;
+  for (base::FilePath entry = entries.Next(); !entry.empty();
+       entry = entries.Next()) {
+    found.push_back(entry);
+  }
+  EXPECT_EQ(3u, found.size());
+  std::string kept;
+  ASSERT_TRUE(base::ReadFileToString(under.AppendASCII("keep.txt"), &kept));
+  EXPECT_EQ("kept", kept);
+}
+#endif  // BUILDFLAG(IS_WIN)
+
 }  // namespace
 }  // namespace nexus

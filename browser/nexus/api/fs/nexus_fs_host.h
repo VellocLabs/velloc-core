@@ -366,6 +366,15 @@ class NexusFsHost : public base::RefCountedThreadSafe<NexusFsHost> {
 // Unmapped errors emit the raw enum value, never chromium-versioned tokens.
 std::string FsFailureMessage(base::File::Error error);
 
+// Contract: the host path a guest-supplied `path` names. An absolute path is
+// returned as given and a relative one is appended to `cwd`.
+// Security: a path that starts with a separator and is not absolute (a rooted
+// path with no drive, where folders carry drive letters) names nothing: the
+// result is empty, never a path under `cwd`. Callers must not hand the empty
+// path to an API that reads it as the process directory or as success. (F-21)
+base::FilePath ResolveHostPath(const base::FilePath& cwd,
+                               const std::string& path);
+
 // The bare code that leads FsFailureMessage(error): `ENOENT`, `EACCES`,
 // `EBUSY`, `ENOTDIR`, `EIO` or `EUNKNOWN`.
 std::string FsFailureCode(base::File::Error error);

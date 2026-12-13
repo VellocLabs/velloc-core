@@ -73,7 +73,8 @@ BridgeConfinementBackend DescribeBridgeBackend() {
       "spawn EPERM",
       "EPERM: operation not permitted",
       "EACCES: permission denied",
-      "Permission denied",
+      "Permission denied$",
+      "[Errno 13] Permission denied",
       "UnauthorizedAccessException",
   };
   backend.temp_variables = {"TMP", "TEMP"};

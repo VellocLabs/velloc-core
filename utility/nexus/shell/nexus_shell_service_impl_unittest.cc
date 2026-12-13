@@ -1376,7 +1376,10 @@ TEST(NexusShellServiceImplTest, ConfinementBackendOverMojoDescribesTheHost) {
   EXPECT_FALSE(backend->confines->network);
   EXPECT_EQ(backend->preparation, "persistent");
   EXPECT_EQ(backend->gaps.size(), 3u);
-  EXPECT_EQ(backend->denial_signatures.size(), 7u);
+  EXPECT_EQ(backend->denial_signatures.size(), 8u);
+  // Held to the end of a line, so an ssh sign-in refusal is no denial.
+  EXPECT_TRUE(std::ranges::contains(backend->denial_signatures, "Permission denied$"));
+  EXPECT_FALSE(std::ranges::contains(backend->denial_signatures, "Permission denied"));
   EXPECT_TRUE(backend->model_notes.empty());
   ASSERT_EQ(backend->temp_variables.size(), 2u);
   EXPECT_EQ(backend->temp_variables[0], "TMP");

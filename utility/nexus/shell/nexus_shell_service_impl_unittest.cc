@@ -5,6 +5,7 @@
 #include "custom_browser/utility/nexus/shell/nexus_shell_service_impl.h"
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 #include <string>
 #include <utility>
@@ -12,9 +13,12 @@
 
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/run_loop.h"
 #include "base/scoped_environment_variable_override.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
@@ -1249,6 +1253,352 @@ TEST(NexusShellServiceImplTest, ExecTreatsATrailingDotWrapperAsAWrapper) {
   EXPECT_FALSE(host.Exists("direct-injected"));
 }
 #endif  // BUILDFLAG(IS_WIN)
+
+
+// The shell write sandbox (F-44): the bridge's backend description and the
+// three workspace operations, then a confined call through the same service.
+
+#if BUILDFLAG(IS_WIN)
+
+// Records the progress a prepare / revoke call reports to its client.
+class WorkspaceProgressRecorder : public mojom::WorkspacePrepareObserver {
+ public:
+  mojo::PendingRemote<mojom::WorkspacePrepareObserver> Bind() {
+    return receiver_.BindNewPipeAndPassRemote();
+  }
+
+  // mojom::WorkspacePrepareObserver:
+  void OnProgress(uint64_t done, uint64_t failed) override {
+    ++reports;
+    last_done = done;
+    last_failed = failed;
+  }
+
+  int reports = 0;
+  uint64_t last_done = 0;
+  uint64_t last_failed = 0;
+
+ private:
+  mojo::Receiver<mojom::WorkspacePrepareObserver> receiver_{this};
+};
+
+mojom::WorkspacePrepareResultPtr RunPrepare(
+    mojo::Remote<mojom::NexusShellService>& remote,
+    const base::FilePath& root,
+    WorkspaceProgressRecorder* recorder) {
+  mojom::WorkspacePrepareResultPtr result;
+  base::RunLoop loop;
+  remote->PrepareWorkspace(
+      root, recorder->Bind(),
+      base::BindLambdaForTesting(
+          [&](mojom::WorkspacePrepareResultPtr answer) {
+            result = std::move(answer);
+            loop.Quit();
+          }));
+  loop.Run();
+  return result;
+}
+
+mojom::WorkspacePrepareResultPtr RunRevoke(
+    mojo::Remote<mojom::NexusShellService>& remote,
+    const base::FilePath& root,
+    WorkspaceProgressRecorder* recorder) {
+  mojom::WorkspacePrepareResultPtr result;
+  base::RunLoop loop;
+  remote->RevokeWorkspace(
+      root, recorder->Bind(),
+      base::BindLambdaForTesting(
+          [&](mojom::WorkspacePrepareResultPtr answer) {
+            result = std::move(answer);
+            loop.Quit();
+          }));
+  loop.Run();
+  return result;
+}
+
+bool RunReadiness(mojo::Remote<mojom::NexusShellService>& remote,
+                  const base::FilePath& root) {
+  bool prepared = false;
+  base::RunLoop loop;
+  remote->IsWorkspacePrepared(
+      root, base::BindLambdaForTesting([&](bool answer) {
+        prepared = answer;
+        loop.Quit();
+      }));
+  loop.Run();
+  return prepared;
+}
+
+mojom::ShellSpawnOptionsPtr ConfinedShellOptions(const base::FilePath& root,
+                                                 const std::string& session_id,
+                                                 mojom::ConfinementLevel level,
+                                                 const std::string& marker) {
+  auto options = mojom::ShellSpawnOptions::New();
+  options->command = "cmd";
+  options->args = {"/C", "echo " + marker};
+  options->cwd = root;
+  options->use_shell = false;
+  options->timeout_ms = 10000;
+  options->max_output_bytes = 4096;
+  auto policy = mojom::ConfinementPolicy::New();
+  policy->level = level;
+  policy->workspace_root = root;
+  policy->session_id = session_id;
+  options->confinement = std::move(policy);
+  return options;
+}
+
+TEST(NexusShellServiceImplTest, ConfinementBackendOverMojoDescribesTheHost) {
+  base::test::TaskEnvironment task_environment;
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+
+  mojom::ConfinementBackendPtr backend;
+  base::RunLoop loop;
+  remote->GetConfinementBackend(
+      base::BindLambdaForTesting([&](mojom::ConfinementBackendPtr answer) {
+        backend = std::move(answer);
+        loop.Quit();
+      }));
+  loop.Run();
+
+  ASSERT_TRUE(backend);
+  EXPECT_EQ(backend->id, "windows-native");
+  ASSERT_TRUE(backend->available);
+  ASSERT_EQ(backend->levels.size(), 1u);
+  EXPECT_EQ(backend->levels[0], mojom::ConfinementLevel::kWorkspaceWrite);
+  ASSERT_EQ(backend->unsupported_shells.size(), 1u);
+  EXPECT_EQ(backend->unsupported_shells[0], "bash");
+  EXPECT_EQ(backend->enforcement, "partial");
+  EXPECT_TRUE(backend->confines->writes);
+  EXPECT_FALSE(backend->confines->reads);
+  EXPECT_FALSE(backend->confines->network);
+  EXPECT_EQ(backend->preparation, "persistent");
+  EXPECT_EQ(backend->gaps.size(), 3u);
+  EXPECT_EQ(backend->denial_signatures.size(), 7u);
+  EXPECT_TRUE(backend->model_notes.empty());
+  ASSERT_EQ(backend->temp_variables.size(), 2u);
+  EXPECT_EQ(backend->temp_variables[0], "TMP");
+  EXPECT_EQ(backend->temp_variables[1], "TEMP");
+}
+
+TEST(NexusShellServiceImplTest, WorkspacePrepareReadinessAndRevoke) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+
+  WorkspaceProgressRecorder recorder;
+  mojom::WorkspacePrepareResultPtr prepared =
+      RunPrepare(remote, tmp.GetPath(), &recorder);
+  ASSERT_TRUE(prepared);
+  EXPECT_TRUE(prepared->ready) << prepared->reason;
+  EXPECT_GT(recorder.reports, 0);
+  EXPECT_TRUE(RunReadiness(remote, tmp.GetPath()));
+
+  WorkspaceProgressRecorder revoke_recorder;
+  mojom::WorkspacePrepareResultPtr revoked =
+      RunRevoke(remote, tmp.GetPath(), &revoke_recorder);
+  ASSERT_TRUE(revoked);
+  EXPECT_TRUE(revoked->ready) << revoked->reason;
+  EXPECT_FALSE(RunReadiness(remote, tmp.GetPath()));
+}
+
+// A cancelled prepare keeps its root busy until its worker answers: a second
+// operation on that root is refused, while another root is accepted at once.
+TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir root;
+  ASSERT_TRUE(root.CreateUniqueTempDir());
+  base::ScopedTempDir other;
+  ASSERT_TRUE(other.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  base::WaitableEvent started;
+  base::WaitableEvent release;
+  std::atomic<bool> held_once{false};
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // Release the gated worker on every exit path, a failed expectation included;
+  // declared after `service` so it runs before the service is torn down.
+  base::ScopedClosureRunner release_gate(
+      base::BindLambdaForTesting([&] { release.Signal(); }));
+
+  service.SetWorkspaceOpGateForTesting(base::BindRepeating(
+      [](std::atomic<bool>* held_once, base::WaitableEvent* started,
+         base::WaitableEvent* release) {
+        if (!held_once->exchange(true)) {
+          started->Signal();
+          base::ScopedAllowBaseSyncPrimitivesForTesting allow;
+          release->Wait();
+        }
+      },
+      &held_once, &started, &release));
+
+  WorkspaceProgressRecorder first_recorder;
+  mojom::WorkspacePrepareResultPtr first;
+  base::RunLoop first_loop;
+  remote->PrepareWorkspace(
+      root.GetPath(), first_recorder.Bind(),
+      base::BindLambdaForTesting([&](mojom::WorkspacePrepareResultPtr answer) {
+        first = std::move(answer);
+        first_loop.Quit();
+      }));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(started.TimedWait(base::Seconds(10)));
+
+  remote->CancelWorkspacePrepare(root.GetPath());
+  WorkspaceProgressRecorder busy_recorder;
+  const mojom::WorkspacePrepareResultPtr busy =
+      RunPrepare(remote, root.GetPath(), &busy_recorder);
+  ASSERT_TRUE(busy);
+  EXPECT_FALSE(busy->ready);
+  EXPECT_EQ(busy->reason, "workspace-busy");
+
+  WorkspaceProgressRecorder other_recorder;
+  const mojom::WorkspacePrepareResultPtr other_prepared =
+      RunPrepare(remote, other.GetPath(), &other_recorder);
+  ASSERT_TRUE(other_prepared);
+  EXPECT_TRUE(other_prepared->ready) << other_prepared->reason;
+
+  release.Signal();
+  first_loop.Run();
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(first->ready);
+  EXPECT_EQ(first->reason, "cancelled");
+
+  WorkspaceProgressRecorder retry_recorder;
+  const mojom::WorkspacePrepareResultPtr retried =
+      RunPrepare(remote, root.GetPath(), &retry_recorder);
+  ASSERT_TRUE(retried);
+  EXPECT_TRUE(retried->ready) << retried->reason;
+}
+
+TEST(NexusShellServiceImplTest, ExecRefusesAnUnpreparedWorkspace) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  const ExecResponse response = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-unprepared",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-never-runs"));
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.error_code.value_or(""), "WORKSPACE_NOT_PREPARED")
+      << response.error_message.value_or("");
+}
+
+TEST(NexusShellServiceImplTest, ExecRefusesReadOnlyAndAnEmptySession) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  const ExecResponse read_only = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-read-only",
+                                   mojom::ConfinementLevel::kReadOnly,
+                                   "nexus-never-runs"));
+  EXPECT_FALSE(read_only.ok);
+  EXPECT_EQ(read_only.error_code.value_or(""), "CONFINEMENT_UNAVAILABLE")
+      << read_only.error_message.value_or("");
+
+  const ExecResponse no_session = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), std::string(),
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-never-runs"));
+  EXPECT_FALSE(no_session.ok);
+  EXPECT_EQ(no_session.error_code.value_or(""), "INVALID_ARGS") <<
+      no_session.error_message.value_or("");
+}
+
+TEST(NexusShellServiceImplTest, ExecRunsAtLevelNoneWithoutConfinement) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  auto options = ConfinedShellOptions(tmp.GetPath(), std::string(),
+                                      mojom::ConfinementLevel::kNone,
+                                      "nexus-level-none");
+  const ExecResponse response = RunExec(remote, std::move(options));
+  ASSERT_TRUE(response.ok) << response.error_code.value_or("");
+  ASSERT_TRUE(response.result);
+  const base::span<const uint8_t> stdout_span =
+      base::span<const uint8_t>(response.result->stdout_buffer);
+  const std::string stdout_str(stdout_span.begin(), stdout_span.end());
+  EXPECT_NE(stdout_str.find("nexus-level-none"), std::string::npos)
+      << stdout_str;
+}
+
+TEST(NexusShellServiceImplTest, ExecRunsConfinedInAPreparedWorkspace) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  WorkspaceProgressRecorder recorder;
+  mojom::WorkspacePrepareResultPtr prepared =
+      RunPrepare(remote, tmp.GetPath(), &recorder);
+  ASSERT_TRUE(prepared);
+  ASSERT_TRUE(prepared->ready) << prepared->reason;
+
+  const ExecResponse response = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-confined",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-confined-ok"));
+  ASSERT_TRUE(response.ok) << "code=" << response.error_code.value_or("")
+                           << " message="
+                           << response.error_message.value_or("");
+  ASSERT_TRUE(response.result);
+  ASSERT_TRUE(response.result->exit);
+  ASSERT_TRUE(response.result->exit->code.has_value());
+  EXPECT_EQ(*response.result->exit->code, 0);
+  const base::span<const uint8_t> stdout_span =
+      base::span<const uint8_t>(response.result->stdout_buffer);
+  const std::string stdout_str(stdout_span.begin(), stdout_span.end());
+  EXPECT_NE(stdout_str.find("nexus-confined-ok"), std::string::npos)
+      << stdout_str;
+}
+
+#endif  // BUILDFLAG(IS_WIN)
+
+TEST(NexusShellServiceImplTest, ConfinementBackendReportsNoBackendWithoutOne) {
+#if BUILDFLAG(IS_WIN)
+  GTEST_SKIP() << "Windows has a backend";
+#else
+  base::test::TaskEnvironment task_environment;
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+
+  mojom::ConfinementBackendPtr backend;
+  base::RunLoop loop;
+  remote->GetConfinementBackend(
+      base::BindLambdaForTesting([&](mojom::ConfinementBackendPtr answer) {
+        backend = std::move(answer);
+        loop.Quit();
+      }));
+  loop.Run();
+  ASSERT_TRUE(backend);
+  EXPECT_FALSE(backend->available);
+  EXPECT_FALSE(backend->unavailable_reason.empty());
+  EXPECT_TRUE(backend->levels.empty());
+#endif
+}
 
 }  // namespace
 }  // namespace nexus

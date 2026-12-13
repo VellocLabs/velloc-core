@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "cancelPrepare",
+  "struct_name": "ConfinementCancelPrepare",
+  "description": "Ask a running prepare or revoke on this root to stop (F-44 R40); the running call answers ready=false, reason \"cancelled\". Idempotent.",
+  "inputs": [
+    {
+      "name": "root",
+      "type": "string",
+      "required": true,
+      "description": "Absolute path of the workspace root."
+    }
+  ],
+  "runtime": {
+    "thread": "ui"
+  }
+}

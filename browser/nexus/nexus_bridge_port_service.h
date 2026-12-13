@@ -24,6 +24,7 @@ class NexusBridgeCapabilityHandler;
 class NexusAppInfoBridgeAdapter;
 class NexusAppearanceBridgeAdapter;
 class NexusBrowserToolsBridgeAdapter;
+class NexusConfinementBridgeAdapter;
 class NexusFsBridgeAdapter;
 class NexusLlmBridgeAdapter;
 class NexusMessagePortEndpoint;
@@ -181,6 +182,9 @@ class NexusBridgePortService : public NexusBridgeResponseDelegate {
   // family.
   std::unique_ptr<NexusFilesBridgeAdapter> files_adapter_;
   std::unique_ptr<NexusExecBridgeAdapter> exec_adapter_;
+  // Guest `confinement` capability (F-44): the backend description and the
+  // three workspace operations, over the same per-Profile shell service.
+  std::unique_ptr<NexusConfinementBridgeAdapter> confinement_adapter_;
   std::unique_ptr<NexusBrowserBridgeAdapter> browser_adapter_;
   // Phase 12f: serves the `session` capability — `onStop` (rename of
   // pre-12f `browser.endSession`; cascades through ToolSessionRegistry),

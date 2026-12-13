@@ -5,10 +5,12 @@
 #ifndef CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_NEXUS_SHELL_SERVICE_IMPL_H_
 #define CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_NEXUS_SHELL_SERVICE_IMPL_H_
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,8 @@
 #include "build/build_config.h"
 #include "custom_browser/utility/nexus/shell/child_process_runner.h"
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confinement_bridge.h"
+#include "custom_browser/utility/nexus/shell/sandbox/session_temp_dir.h"
 #include "custom_browser/utility/nexus/shell/shell_resolver.h"
 #include "custom_browser/utility/nexus/shell/streaming_child_process.h"
 
@@ -76,6 +80,18 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
       mojo::PendingReceiver<mojom::NexusStreamingProcess> controller,
       mojo::PendingRemote<mojom::NexusStreamingProcessClient> client,
       StreamSpawnPtyCallback callback) override;
+  void GetConfinementBackend(GetConfinementBackendCallback callback) override;
+  void PrepareWorkspace(
+      const base::FilePath& root,
+      mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
+      PrepareWorkspaceCallback callback) override;
+  void IsWorkspacePrepared(const base::FilePath& root,
+                           IsWorkspacePreparedCallback callback) override;
+  void RevokeWorkspace(
+      const base::FilePath& root,
+      mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
+      RevokeWorkspaceCallback callback) override;
+  void CancelWorkspacePrepare(const base::FilePath& root) override;
 
 #if BUILDFLAG(IS_WIN)
   // Builds the pseudoconsole child `StreamSpawnPty` starts (F-31); the seam
@@ -92,7 +108,47 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
   void SetPtyChildFactoryForTesting(PtyChildFactory factory);
 #endif
 
+  // Runs on the worker at the start of one prepare / revoke operation; a
+  // test holds it to keep that operation in flight.
+  using WorkspaceOpGate = base::RepeatingCallback<void()>;
+  void SetWorkspaceOpGateForTesting(WorkspaceOpGate gate);
+
  private:
+  // Forwards one prepare / revoke call's progress to the browser and carries
+  // its cancel request back to the worker.
+  class WorkspaceOpObserver;
+
+  // Fills `request->confinement` from `policy` and points the child's temp
+  // variables at the session's private temporary directory (F-44 R28-R32).
+  // Blocking: one workspace check and, for a session's first confined call,
+  // one private temp directory creation. Never runs the tree walk of
+  // `PrepareWorkspace`, which is a worker task of its own.
+  bool ApplyConfinement(const mojom::ConfinementPolicy& policy,
+                        ChildProcessRequest* request,
+                        std::string* error_code,
+                        std::string* error_message);
+
+  // The session's private temp directory, created on first use. Blocking.
+  SessionTempDir* SessionTempDirFor(const std::string& session_id,
+                                    const base::FilePath& workspace_root,
+                                    std::string* error_code,
+                                    std::string* error_message);
+
+  // One prepare or revoke call: binds the observer, runs the blocking
+  // operation on a worker, then answers. `done` takes the bridge result.
+  void StartWorkspaceOp(
+      bool prepare,
+      const base::FilePath& root,
+      mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
+      base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done);
+  void OnWorkspaceOpDone(
+      bool prepare,
+      const base::FilePath& root,
+      std::shared_ptr<std::atomic<bool>> cancel_flag,
+      std::shared_ptr<WorkspaceOpObserver> observer,
+      base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done,
+      BridgePrepareOutcome outcome);
+
   // Posts the `ShellResolver::ResolvePaths()` lookup to the thread pool the
   // first time it is needed, then drains the queued exec / spawn requests
   // once it completes; the `--version` probe follows on the thread pool and
@@ -272,6 +328,18 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
   std::map<uint64_t, std::unique_ptr<mojom::NexusStreamingProcess>>
       streaming_children_;
   uint64_t next_streaming_id_ = 1;
+
+  // The shell write sandbox (F-44): where preparation keeps its state, the
+  // private temp directory of every session that ran a confined call, and
+  // the folded paths known to be prepared. Binding sequence only.
+  ConfinedWorkspaceSettings workspace_settings_;
+  std::map<std::string, SessionTempDir> session_temp_dirs_;
+  std::set<base::FilePath::StringType> prepared_workspaces_;
+  std::map<base::FilePath::StringType,
+           std::vector<std::shared_ptr<std::atomic<bool>>>>
+      cancel_flags_;
+  // Runs on the worker before a workspace operation's own work.
+  WorkspaceOpGate workspace_op_gate_;
 
 #if BUILDFLAG(IS_WIN)
   PtyChildFactory pty_child_factory_;

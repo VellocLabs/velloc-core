@@ -5,7 +5,9 @@
 #include "custom_browser/utility/nexus/shell/nexus_shell_service_impl.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -16,6 +18,7 @@
 #include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
@@ -26,6 +29,8 @@
 #include "custom_browser/utility/nexus/shell/child_process_runner.h"
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
 #include "custom_browser/utility/nexus/shell/safe_command_policy.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confinement_bridge.h"
+#include "custom_browser/utility/nexus/shell/sandbox/grant_path_rules.h"
 #include "custom_browser/utility/nexus/shell/wrapper_command_line.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 
@@ -36,6 +41,49 @@
 #endif
 
 namespace nexus {
+
+// Forwards one prepare / revoke call's progress to the browser and carries
+// its cancel request back to the worker. Progress originates on the worker,
+// so every report is posted to the binding sequence, where the remote lives.
+class NexusShellServiceImpl::WorkspaceOpObserver
+    : public mojom::WorkspacePrepareObserver,
+      public std::enable_shared_from_this<WorkspaceOpObserver> {
+ public:
+  WorkspaceOpObserver(
+      mojo::PendingRemote<mojom::WorkspacePrepareObserver> remote,
+      scoped_refptr<base::SequencedTaskRunner> binding_runner)
+      : remote_(std::move(remote)),
+        binding_runner_(std::move(binding_runner)) {}
+
+  ~WorkspaceOpObserver() override = default;
+
+  // mojom::WorkspacePrepareObserver: the shell service is always the server.
+  void OnProgress(uint64_t /*done*/, uint64_t /*failed*/) override {}
+
+  base::RepeatingCallback<void(uint64_t, uint64_t)> progress_callback() {
+    return base::BindRepeating(&WorkspaceOpObserver::PostReport,
+                               base::Unretained(this));
+  }
+
+ private:
+  void PostReport(uint64_t done, uint64_t failed) {
+    // Keep the observer alive until the posted report runs: the call may
+    // finish (and drop its owner) while a progress report is still queued.
+    binding_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](std::shared_ptr<WorkspaceOpObserver> self, uint64_t done,
+               uint64_t failed) {
+              if (self->remote_.is_bound()) {
+                self->remote_->OnProgress(done, failed);
+              }
+            },
+            shared_from_this(), done, failed));
+  }
+
+  mojo::Remote<mojom::WorkspacePrepareObserver> remote_;
+  scoped_refptr<base::SequencedTaskRunner> binding_runner_;
+};
 
 namespace {
 
@@ -337,7 +385,8 @@ NexusShellServiceImpl::BackgroundEntry&
 NexusShellServiceImpl::BackgroundEntry::operator=(BackgroundEntry&&) = default;
 
 NexusShellServiceImpl::NexusShellServiceImpl(
-    mojo::PendingReceiver<mojom::NexusShellService> receiver) {
+    mojo::PendingReceiver<mojom::NexusShellService> receiver)
+    : workspace_settings_(ConfinedWorkspaceSettings::ForCurrentUser()) {
   receiver_.Bind(std::move(receiver));
 }
 
@@ -521,6 +570,274 @@ void NexusShellServiceImpl::RespondFromCache(
                           pty.available(), pty.available() ? pty.host : "");
 }
 
+void NexusShellServiceImpl::GetConfinementBackend(
+    GetConfinementBackendCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  const BridgeConfinementBackend description = DescribeBridgeBackend();
+  auto backend = mojom::ConfinementBackend::New();
+  backend->id = description.id;
+  backend->available = description.available;
+  backend->unavailable_reason = description.unavailable_reason;
+  for (ConfinementLevel level : description.levels) {
+    backend->levels.push_back(level == ConfinementLevel::kReadOnly
+                                  ? mojom::ConfinementLevel::kReadOnly
+                                  : mojom::ConfinementLevel::kWorkspaceWrite);
+  }
+  backend->unsupported_shells = description.unsupported_shells;
+  backend->enforcement = description.enforcement;
+  backend->confines = mojom::ConfinementConfines::New();
+  backend->confines->writes = description.confines_writes;
+  backend->confines->reads = description.confines_reads;
+  backend->confines->network = description.confines_network;
+  backend->preparation = description.preparation;
+  backend->gaps = description.gaps;
+  backend->denial_signatures = description.denial_signatures;
+  backend->model_notes = description.model_notes;
+  backend->temp_variables = description.temp_variables;
+  std::move(callback).Run(std::move(backend));
+}
+
+void NexusShellServiceImpl::PrepareWorkspace(
+    const base::FilePath& root,
+    mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
+    PrepareWorkspaceCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  StartWorkspaceOp(/*prepare=*/true, root, std::move(observer),
+                   std::move(callback));
+}
+
+void NexusShellServiceImpl::RevokeWorkspace(
+    const base::FilePath& root,
+    mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
+    RevokeWorkspaceCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  StartWorkspaceOp(/*prepare=*/false, root, std::move(observer),
+                   std::move(callback));
+}
+
+void NexusShellServiceImpl::IsWorkspacePrepared(
+    const base::FilePath& root,
+    IsWorkspacePreparedCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (root.empty() || !root.IsAbsolute()) {
+    std::move(callback).Run(false);
+    return;
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+      base::BindOnce(&IsWorkspacePreparedForBridge, root),
+      std::move(callback));
+}
+
+void NexusShellServiceImpl::CancelWorkspacePrepare(
+    const base::FilePath& root) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const base::FilePath::StringType key = FoldGrantPath(root);
+  auto it = cancel_flags_.find(key);
+  if (it == cancel_flags_.end()) {
+    return;
+  }
+  for (const auto& flag : it->second) {
+    flag->store(true);
+  }
+}
+
+void NexusShellServiceImpl::StartWorkspaceOp(
+    bool prepare,
+    const base::FilePath& root,
+    mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
+    base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (root.empty() || !root.IsAbsolute()) {
+    auto result = mojom::WorkspacePrepareResult::New();
+    result->reason = "not-a-directory";
+    std::move(done).Run(std::move(result));
+    return;
+  }
+
+  const base::FilePath::StringType key = FoldGrantPath(root);
+  if (!key.empty() && cancel_flags_.find(key) != cancel_flags_.end()) {
+    auto result = mojom::WorkspacePrepareResult::New();
+    result->reason = "workspace-busy";
+    std::move(done).Run(std::move(result));
+    return;
+  }
+
+  scoped_refptr<base::SequencedTaskRunner> binding_runner =
+      base::SequencedTaskRunner::GetCurrentDefault();
+  auto op_observer = std::make_shared<WorkspaceOpObserver>(
+      std::move(observer), std::move(binding_runner));
+  base::RepeatingCallback<void(uint64_t, uint64_t)> progress =
+      op_observer->progress_callback();
+  auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
+  if (!key.empty()) {
+    cancel_flags_[key].push_back(cancel_flag);
+  }
+  base::RepeatingCallback<bool()> cancelled = base::BindRepeating(
+      [](std::shared_ptr<std::atomic<bool>> flag) { return flag->load(); },
+      cancel_flag);
+  const ConfinedWorkspaceSettings settings = workspace_settings_;
+
+  base::OnceCallback<BridgePrepareOutcome()> work;
+  if (prepare) {
+    work = base::BindOnce(&PrepareWorkspaceForBridge, root, settings, progress,
+                          cancelled);
+  } else {
+    work = base::BindOnce(&RevokeWorkspaceForBridge, root, settings, progress,
+                          cancelled);
+  }
+  if (workspace_op_gate_) {
+    work = base::BindOnce(
+        [](base::RepeatingCallback<void()> gate,
+           base::OnceCallback<BridgePrepareOutcome()> work) {
+          gate.Run();
+          return std::move(work).Run();
+        },
+        workspace_op_gate_, std::move(work));
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      // The walk of a large tree can take minutes; it never runs on the
+      // binding sequence.
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+      std::move(work),
+      base::BindOnce(&NexusShellServiceImpl::OnWorkspaceOpDone,
+                     weak_factory_.GetWeakPtr(), prepare, root, cancel_flag,
+                     std::move(op_observer), std::move(done)));
+}
+
+void NexusShellServiceImpl::OnWorkspaceOpDone(
+    bool prepare,
+    const base::FilePath& root,
+    std::shared_ptr<std::atomic<bool>> cancel_flag,
+    std::shared_ptr<WorkspaceOpObserver> /*observer*/,
+    base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done,
+    BridgePrepareOutcome outcome) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  const base::FilePath::StringType key = FoldGrantPath(root);
+  if (!key.empty()) {
+    auto flags = cancel_flags_.find(key);
+    if (flags != cancel_flags_.end()) {
+      std::erase(flags->second, cancel_flag);
+      if (flags->second.empty()) {
+        cancel_flags_.erase(flags);
+      }
+    }
+    if (prepare && outcome.ready) {
+      prepared_workspaces_.insert(key);
+    } else {
+      prepared_workspaces_.erase(key);
+    }
+  }
+
+  auto result = mojom::WorkspacePrepareResult::New();
+  result->ready = outcome.ready;
+  result->reason = std::move(outcome.reason);
+  result->system_error = outcome.system_error;
+  result->changed = outcome.changed;
+  result->objects_done = outcome.objects_done;
+  result->objects_failed = outcome.objects_failed;
+  for (base::FilePath& path : outcome.failed_objects) {
+    result->failed_objects.push_back(std::move(path));
+  }
+  std::move(done).Run(std::move(result));
+}
+
+SessionTempDir* NexusShellServiceImpl::SessionTempDirFor(
+    const std::string& session_id,
+    const base::FilePath& workspace_root,
+    std::string* error_code,
+    std::string* error_message) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = session_temp_dirs_.find(session_id);
+  if (it != session_temp_dirs_.end()) {
+    return &it->second;
+  }
+  CreatedSessionTempDir created =
+      SessionTempDir::Create(workspace_settings_, workspace_root);
+  if (!created.dir.has_value()) {
+    *error_code = "CONFINEMENT_SETUP_FAILED";
+    *error_message = created.result.reason.empty()
+                         ? "the session's temporary directory could not be made"
+                         : created.result.reason;
+    return nullptr;
+  }
+  auto inserted =
+      session_temp_dirs_.emplace(session_id, std::move(*created.dir));
+  return &inserted.first->second;
+}
+
+bool NexusShellServiceImpl::ApplyConfinement(
+    const mojom::ConfinementPolicy& policy,
+    ChildProcessRequest* request,
+    std::string* error_code,
+    std::string* error_message) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (policy.level == mojom::ConfinementLevel::kNone) {
+    return true;
+  }
+  if (policy.level == mojom::ConfinementLevel::kReadOnly) {
+    *error_code = "CONFINEMENT_UNAVAILABLE";
+    *error_message =
+        "this host's confinement backend cannot run a command read-only";
+    return false;
+  }
+  if (policy.session_id.empty()) {
+    *error_code = "INVALID_ARGS";
+    *error_message = "confinement.session_id must be a non-empty string";
+    return false;
+  }
+  if (policy.workspace_root.empty() || !policy.workspace_root.IsAbsolute()) {
+    *error_code = "INVALID_ARGS";
+    *error_message = "confinement.workspace_root must be an absolute path";
+    return false;
+  }
+
+  const base::FilePath::StringType key = FoldGrantPath(policy.workspace_root);
+  if (prepared_workspaces_.find(key) == prepared_workspaces_.end()) {
+    if (!IsWorkspacePreparedForBridge(policy.workspace_root)) {
+      *error_code = "WORKSPACE_NOT_PREPARED";
+      *error_message = "the workspace is not prepared for a confined command";
+      return false;
+    }
+    if (!key.empty()) {
+      prepared_workspaces_.insert(key);
+    }
+  }
+
+  SessionTempDir* temp = SessionTempDirFor(
+      policy.session_id, policy.workspace_root, error_code, error_message);
+  if (!temp) {
+    return false;
+  }
+
+  base::expected<ConfinedLaunch, std::string> launch = PrepareConfinedLaunch(
+      ConfinementLevel::kWorkspaceWrite, policy.workspace_root, temp->path());
+  if (!launch.has_value()) {
+    *error_code = "CONFINEMENT_UNAVAILABLE";
+    *error_message = launch.error();
+    return false;
+  }
+  request->confinement = std::move(*launch);
+  // F-44 R32: a tool's cache and scratch files need no escalation.
+  for (const char* name :
+       {"TMP", "TEMP", "npm_config_cache", "PIP_CACHE_DIR"}) {
+#if BUILDFLAG(IS_WIN)
+    request->env[base::ASCIIToWide(name)] = temp->path().value();
+#else
+    request->env[name] = temp->path().value();
+#endif
+  }
+  return true;
+}
+
 void NexusShellServiceImpl::RunExec(mojom::ShellSpawnOptionsPtr options,
                                     ExecCallback callback,
                                     bool refreshed) {
@@ -544,6 +861,16 @@ void NexusShellServiceImpl::RunExec(mojom::ShellSpawnOptionsPtr options,
     return;
   }
   ChildProcessRequest request = std::move(prep.request);
+
+  if (options->confinement) {
+    std::string code;
+    std::string message;
+    if (!ApplyConfinement(*options->confinement, &request, &code, &message)) {
+      RunErrorReply(std::move(callback), code, message,
+                    /*install_hint=*/std::string());
+      return;
+    }
+  }
 
   const base::TimeTicks dispatch_start = base::TimeTicks::Now();
 
@@ -641,6 +968,17 @@ void NexusShellServiceImpl::RunSpawn(mojom::ShellSpawnOptionsPtr options,
     std::move(callback).Run(/*ok=*/false, /*shell_id=*/std::nullopt,
                             prep.error_code, prep.error_message, hint);
     return;
+  }
+
+  if (options->confinement) {
+    std::string code;
+    std::string message;
+    if (!ApplyConfinement(*options->confinement, &prep.request, &code,
+                          &message)) {
+      std::move(callback).Run(/*ok=*/false, /*shell_id=*/std::nullopt, code,
+                              message, /*install_hint=*/std::nullopt);
+      return;
+    }
   }
 
   // Bound memory: evict the oldest COMPLETED entry when at capacity.
@@ -931,6 +1269,12 @@ void NexusShellServiceImpl::SetPtyChildFactoryForTesting(
 }
 #endif
 
+void NexusShellServiceImpl::SetWorkspaceOpGateForTesting(
+    WorkspaceOpGate gate) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  workspace_op_gate_ = std::move(gate);
+}
+
 void NexusShellServiceImpl::RunStreamSpawn(
     mojom::ShellSpawnOptionsPtr options,
     mojom::PtySizePtr pty_size,
@@ -948,6 +1292,15 @@ void NexusShellServiceImpl::RunStreamSpawn(
     std::move(callback).Run(/*ok=*/false, "PTY_UNSUPPORTED",
                             "this host has no pseudoconsole",
                             /*install_hint=*/std::nullopt);
+    return;
+  }
+
+  if (pty_size && options->confinement &&
+      options->confinement->level != mojom::ConfinementLevel::kNone) {
+    std::move(callback).Run(
+        /*ok=*/false, "INVALID_ARGS",
+        "a pseudoconsole child is not a shell call and is never confined",
+        /*install_hint=*/std::nullopt);
     return;
   }
 
@@ -974,6 +1327,17 @@ void NexusShellServiceImpl::RunStreamSpawn(
     std::move(callback).Run(/*ok=*/false, prep.error_code, prep.error_message,
                             hint);
     return;
+  }
+
+  if (options->confinement) {
+    std::string code;
+    std::string message;
+    if (!ApplyConfinement(*options->confinement, &prep.request, &code,
+                          &message)) {
+      std::move(callback).Run(/*ok=*/false, code, message,
+                              /*install_hint=*/std::nullopt);
+      return;
+    }
   }
 
   const uint64_t id = next_streaming_id_++;

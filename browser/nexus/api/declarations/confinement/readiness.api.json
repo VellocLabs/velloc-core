@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "readiness",
+  "struct_name": "ConfinementReadiness",
+  "description": "Whether a workspace root is prepared (F-44 R39). Answers { prepared }. Read-only; an older host answers NOT_IMPLEMENTED.",
+  "inputs": [
+    {
+      "name": "root",
+      "type": "string",
+      "required": true,
+      "description": "Absolute path of the workspace root."
+    }
+  ],
+  "runtime": {
+    "thread": "ui"
+  }
+}

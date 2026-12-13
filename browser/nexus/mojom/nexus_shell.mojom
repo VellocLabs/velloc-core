@@ -30,6 +30,91 @@ struct ShellResolvedTool {
   bool available;
 };
 
+// Shell write sandbox (F-44). A level a confined call runs at, and the
+// policy the guest hands the host with it. The runtime decides the level; the
+// host carries it out or refuses the call.
+enum ConfinementLevel {
+  // The call is not confined.
+  kNone,
+  // Nothing on disk is writable. Reserved: no backend prepares it yet.
+  kReadOnly,
+  // The workspace root and the session's private temporary directory.
+  kWorkspaceWrite,
+};
+
+// What the guest hands the host with a confined shell call (F-44 R28, R29).
+// Neutral: no platform term appears here (F-44 R2).
+struct ConfinementPolicy {
+  // kNone means the call is not confined.
+  ConfinementLevel level;
+  // The session's project root; the one directory a workspace-write call may
+  // write in. Absolute, existing, a directory.
+  mojo_base.mojom.FilePath workspace_root;
+  // The session whose private temporary directory the call may write in.
+  // Empty is INVALID_ARGS for a confined call.
+  string session_id;
+};
+
+// What a backend confines, per kind of access. A kind it does not name is as
+// it is for an unconfined call (F-44 R30).
+struct ConfinementConfines {
+  bool writes;
+  bool reads;
+  bool network;
+};
+
+// The host's confinement backend, as the guest decides from (F-44 R5, R6).
+// Ids, never prose: the runtime owns the words for every id (F-44 R7).
+struct ConfinementBackend {
+  string id;
+  bool available;
+  // When `available` is false, why, as a short id; empty otherwise.
+  string unavailable_reason;
+  // The levels it can enforce, from kReadOnly and kWorkspaceWrite.
+  array<ConfinementLevel> levels;
+  // Shells, by shell id, it cannot confine.
+  array<string> unsupported_shells;
+  // "full", or "partial" when it holds a confined call to less than R28 and
+  // R29 say; its gaps then say what is left open.
+  string enforcement;
+  ConfinementConfines confines;
+  // "persistent" when preparing a workspace makes a lasting change to it,
+  // "instant" when there is nothing lasting to do.
+  string preparation;
+  // With "partial", ids of what is left open.
+  array<string> gaps;
+  // Output fragments by which a refused write shows (F-44 R16). A "…" in
+  // one stands for any run of characters on that line; the rest is literal.
+  array<string> denial_signatures;
+  // Ids of limits the model must know when writing a command.
+  array<string> model_notes;
+  // The environment variables that name the temporary directory here.
+  array<string> temp_variables;
+};
+
+// One prepare or revoke call's outcome. `ready` is true only when the
+// workspace is prepared (for a revoke: fully unprepared).
+struct WorkspacePrepareResult {
+  bool ready;
+  // A stable id for a failure, or "partial" for a ready workspace some
+  // objects below which were left unchanged; empty otherwise.
+  string reason;
+  // The platform's error code behind `reason`; 0 when there is none.
+  int64 system_error;
+  // False when the work was already done and nothing was written.
+  bool changed;
+  uint64 objects_done;
+  uint64 objects_failed;
+  // The first objects that could not be changed, absolute paths.
+  array<mojo_base.mojom.FilePath> failed_objects;
+};
+
+// Progress of one prepare or revoke call, pushed while it runs. All calls
+// arrive on the browser binding sequence, in order.
+interface WorkspacePrepareObserver {
+  OnProgress(uint64 done, uint64 failed);
+};
+
 // One environment-variable entry passed to a child process. Mojo maps do
 // not preserve insertion order, but env entries do — when the same key
 // appears more than once, the *last* entry wins, matching POSIX
@@ -93,6 +178,11 @@ struct ShellSpawnOptions {
   // 0 means "use the service default" (currently 1 MiB per stream).
   // Capped at 16 MiB server-side.
   uint32 max_output_bytes;
+
+  // Shell write sandbox (F-44): when set, the child starts confined as the
+  // policy describes, or the call fails with a setup error; it never starts
+  // unconfined instead. Unset runs the child as this process's own user.
+  ConfinementPolicy? confinement;
 };
 
 // Process-exit summary. Exactly one of `code` and `signal` is non-null
@@ -226,6 +316,32 @@ interface NexusShellService {
                         array<string> command_allowlist,
                         bool pty_supported,
                         string pty_host);
+
+  // The host's confinement backend (F-44 R5). Answered on every host: a
+  // platform with no backend reports `available` false.
+  GetConfinementBackend() => (ConfinementBackend backend);
+
+  // Prepares `root` so a workspace-write call may write in it (F-44 R39).
+  // Blocking on the size of the tree, so the service runs it on a worker;
+  // progress arrives on `observer`. Answers at once when already prepared.
+  // While any operation runs on `root`, answers `ready = false`, reason
+  // "workspace-busy".
+  PrepareWorkspace(mojo_base.mojom.FilePath root,
+                   pending_remote<WorkspacePrepareObserver> observer)
+      => (WorkspacePrepareResult result);
+
+  // True when `root` is prepared (F-44 R39). Blocking, reads only.
+  IsWorkspacePrepared(mojo_base.mojom.FilePath root) => (bool prepared);
+
+  // Undoes `PrepareWorkspace` (F-44 R39, R46).
+  RevokeWorkspace(mojo_base.mojom.FilePath root,
+                  pending_remote<WorkspacePrepareObserver> observer)
+      => (WorkspacePrepareResult result);
+
+  // Asks the run of PrepareWorkspace or RevokeWorkspace on `root` to stop.
+  // That call answers `ready = false`, reason "cancelled", and a later
+  // prepare starts over. A no-op when nothing is running there.
+  CancelWorkspacePrepare(mojo_base.mojom.FilePath root);
 
   // Synchronous child-process invocation. `ok = false` with `error_code` /
   // `error_message` only for pre-launch rejections; after launch the outcome is

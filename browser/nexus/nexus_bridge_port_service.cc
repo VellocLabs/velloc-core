@@ -21,6 +21,7 @@
 #include "custom_browser/browser/nexus/api/app_info/nexus_app_info_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/appearance/nexus_appearance_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/browser_tools/nexus_browser_tools_bridge_adapter.h"
+#include "custom_browser/browser/nexus/api/confinement/nexus_confinement_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/system_prefs/nexus_system_prefs_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/network/nexus_network_bridge_adapter.h"
 #include "custom_browser/browser/nexus/api/providers/nexus_providers_bridge_adapter.h"
@@ -235,6 +236,10 @@ NexusBridgePortService::NexusBridgePortService(Profile* profile,
   // Guest `shell` capability — the child-process primitive (streaming spawn,
   // persistent children, shell.env) over the per-Profile shared launcher.
   shell_adapter_ = std::make_unique<NexusShellBridgeAdapter>(this, profile);
+  // Guest `confinement` capability (F-44): the backend description and the
+  // three workspace operations. Same per-Profile shell service as `shell`.
+  confinement_adapter_ =
+      std::make_unique<NexusConfinementBridgeAdapter>(this, profile);
   // Span-index transcript search. A pure forwarder: the engine, the span
   // cache and the `.sdi` sidecars all live in a utility process reached
   // through the per-Profile shared launcher.
@@ -248,6 +253,7 @@ NexusBridgePortService::NexusBridgePortService(Profile* profile,
   RegisterCapability("session", session_adapter_.get());
   RegisterCapability("search", search_adapter_.get());
   RegisterCapability("shell", shell_adapter_.get());
+  RegisterCapability("confinement", confinement_adapter_.get());
   RegisterCapability("sqlite", sqlite_adapter_.get());
   // Guest `secrets` capability — namespaced, origin-bound secrets sealed in
   // the profile prefs; no get (P-3). The network adapter

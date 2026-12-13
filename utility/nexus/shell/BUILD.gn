@@ -224,9 +224,11 @@ source_set("nexus_shell_service") {
 
   public_deps = [
     ":child_process_runner",
+    ":confinement_bridge",
     ":pty_child_process",
     ":pty_console_host",
     ":safe_command_policy",
+    ":sandbox_grant",
     ":shell_resolver",
     ":streaming_child_process",
     ":wrapper_command_line",
@@ -324,6 +326,23 @@ source_set("sandbox_grant_unit_tests") {
     "//base",
     "//base/test:test_support",
     "//testing/gtest",
+  ]
+}
+
+# The bridge's view of the confinement backend (F-44): the neutral backend
+# description, the three workspace operations and the per-session private temp
+# directory, over the platform's backend. Blocking file-system work; no Mojo.
+source_set("confinement_bridge") {
+  sources = [
+    "sandbox/confinement_bridge.cc",
+    "sandbox/confinement_bridge.h",
+  ]
+
+  public_deps = [
+    ":confined_launch",
+    ":sandbox_grant",
+    "//base",
+
   ]
 }
 

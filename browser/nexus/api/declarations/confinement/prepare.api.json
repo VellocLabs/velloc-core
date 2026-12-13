@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "prepare",
+  "struct_name": "ConfinementPrepare",
+  "description": "Prepare a workspace root so a confined command may write in it (F-44 R39). Answers { ready, reason, systemError, changed, objectsDone, objectsFailed, failedObjects }; progress arrives as `onWorkspaceProgress` events carrying this call's request id.",
+  "inputs": [
+    {
+      "name": "root",
+      "type": "string",
+      "required": true,
+      "description": "Absolute path of the workspace root."
+    }
+  ],
+  "runtime": {
+    "thread": "ui"
+  }
+}

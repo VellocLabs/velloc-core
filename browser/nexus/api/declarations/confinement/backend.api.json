@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "backend",
+  "struct_name": "ConfinementBackend",
+  "description": "The host's confinement backend (F-44 R5): id, availability and reason, levels, unsupported shells, enforcement, what it confines, preparation, gaps, denial signatures, model note ids and temp variables. Additive action: an older host answers NOT_IMPLEMENTED.",
+  "inputs": [],
+  "runtime": {
+    "thread": "ui"
+  }
+}

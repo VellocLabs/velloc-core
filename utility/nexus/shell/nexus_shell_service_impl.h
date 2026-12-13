@@ -83,9 +83,12 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
   void GetConfinementBackend(GetConfinementBackendCallback callback) override;
   void PrepareWorkspace(
       const base::FilePath& root,
+      mojom::ConfinementShape shape,
+      bool deny_local_low,
       mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
       PrepareWorkspaceCallback callback) override;
   void IsWorkspacePrepared(const base::FilePath& root,
+                           mojom::ConfinementShape shape,
                            IsWorkspacePreparedCallback callback) override;
   void RevokeWorkspace(
       const base::FilePath& root,
@@ -114,6 +117,9 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
   enum class WorkspaceOpStage { kBeforeWork, kAfterWork };
   using WorkspaceOpGate = base::RepeatingCallback<void(WorkspaceOpStage)>;
   void SetWorkspaceOpGateForTesting(WorkspaceOpGate gate);
+  // Where a fenced prepare puts or takes off the LocalLow deny; empty leaves
+  // LocalLow alone.
+  void SetLocalLowDirForTesting(const base::FilePath& dir);
 
  private:
   // Forwards one prepare / revoke call's progress to the browser and carries
@@ -138,14 +144,18 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
 
   // One prepare or revoke call: binds the observer, runs the blocking
   // operation on a worker, then answers. `done` takes the bridge result.
+  // `shape` and `deny_local_low` matter to a prepare only.
   void StartWorkspaceOp(
       bool prepare,
       const base::FilePath& root,
+      ConfinementShape shape,
+      bool deny_local_low,
       mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
       base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done);
   void OnWorkspaceOpDone(
       bool prepare,
       const base::FilePath& root,
+      ConfinementShape shape,
       std::shared_ptr<std::atomic<bool>> cancel_flag,
       std::shared_ptr<WorkspaceOpObserver> observer,
       base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done,
@@ -333,10 +343,12 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
 
   // The shell write sandbox (F-44): where preparation keeps its state, the
   // private temp directory of every session that ran a confined call, and
-  // the folded paths known to be prepared. Binding sequence only.
+  // the folded paths known to be prepared with the shapes they serve.
+  // Binding sequence only.
   ConfinedWorkspaceSettings workspace_settings_;
   std::map<std::string, SessionTempDir> session_temp_dirs_;
-  std::set<base::FilePath::StringType> prepared_workspaces_;
+  std::map<base::FilePath::StringType, std::vector<ConfinementShape>>
+      prepared_workspaces_;
   std::map<base::FilePath::StringType,
            std::vector<std::shared_ptr<std::atomic<bool>>>>
       cancel_flags_;

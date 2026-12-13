@@ -17,6 +17,7 @@
 #include "base/functional/function_ref.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/threading/scoped_blocking_call.h"
 #include "base/win/access_token.h"
 #include "base/win/scoped_handle.h"
@@ -128,6 +129,28 @@ bool IsDeleteGuard(const AceView& entry, const base::win::Sid& everyone) {
                   FILE_DELETE_CHILD, everyone.GetPSID());
 }
 
+// Any explicit deny naming the fence marker, whatever its mask: a grant
+// rewrites it and a revoke takes it away.
+bool IsFenceDeny(const AceView& entry, const base::win::Sid& marker) {
+  return entry.is_explicit() &&
+         entry.header->AceType == ACCESS_DENIED_ACE_TYPE &&
+         entry.Names(marker.GetPSID());
+}
+
+const base::win::Sid& OwnerRightsSid() {
+  static const base::NoDestructor<base::win::Sid> owner_rights(
+      *base::win::Sid::FromSddlString(L"S-1-3-4"));
+  return *owner_rights;
+}
+
+// The fence's own OWNER RIGHTS entry; one the person wrote with another mask
+// or flags is left alone.
+bool IsFenceOwnerRights(const AceView& entry) {
+  return entry.is_explicit() &&
+         entry.Is(ACCESS_ALLOWED_ACE_TYPE, kInheritToAll,
+                  kOwnerRightsAccessMask, OwnerRightsSid().GetPSID());
+}
+
 bool HasLowLabel(PACL label, const base::win::Sid& low) {
   return std::ranges::any_of(ListEntries(label), [&](const AceView& entry) {
     return entry.Is(SYSTEM_MANDATORY_LABEL_ACE_TYPE, kInheritToAll,
@@ -139,15 +162,30 @@ GrantPresence PresenceIn(const DirectorySecurity& security,
                          const base::win::Sid& capability,
                          const base::win::Sid& everyone,
                          const base::win::Sid& low) {
+  const base::win::Sid& marker = FenceMarkerSid();
+  auto is_allow = [&](const AceView& entry) {
+    return entry.Is(ACCESS_ALLOWED_ACE_TYPE, kInheritToAll,
+                    kWriteGrantAccessMask, capability.GetPSID());
+  };
+  auto is_fence_deny = [&](const AceView& entry) {
+    return entry.Is(ACCESS_DENIED_ACE_TYPE, kInheritToAll,
+                    kFenceDenyAccessMask, marker.GetPSID());
+  };
   GrantPresence presence;
-  for (const AceView& entry : ListEntries(security.dacl)) {
-    if (entry.Is(ACCESS_ALLOWED_ACE_TYPE, kInheritToAll, kWriteGrantAccessMask,
-                 capability.GetPSID())) {
+  const std::vector<AceView> entries = ListEntries(security.dacl);
+  for (const AceView& entry : entries) {
+    if (is_allow(entry)) {
       presence.allow_entry = true;
     } else if (IsDeleteGuard(entry, everyone)) {
       presence.delete_guard = true;
+    } else if (is_fence_deny(entry)) {
+      presence.fence_deny = true;
+    } else if (IsFenceOwnerRights(entry)) {
+      presence.owner_rights = true;
     }
   }
+  presence.fence_in_front =
+      entries.size() >= 2 && is_allow(entries[0]) && is_fence_deny(entries[1]);
   presence.low_label = HasLowLabel(security.label, low);
   return presence;
 }
@@ -460,33 +498,45 @@ void ClearRootLabelOnly(const base::FilePath& directory) {
                      &descriptor);
 }
 
-// The descriptor edit itself: the delete guard, the capability entry and the
-// label, merged into `security` and written down the tree.
+// The descriptor edit itself: the entries of `options.shape` and the label,
+// merged into `security` and written down the tree.
 GrantOutcome ApplyGrant(const base::FilePath& directory,
                         const DirectorySecurity& security,
                         const base::win::Sid& capability,
                         const base::win::Sid& everyone,
                         const base::win::Sid& low,
                         const GrantOptions& options) {
+  const base::win::Sid& marker = FenceMarkerSid();
   const NewEntry guard = {ACCESS_DENIED_ACE_TYPE, kInheritToDirectories,
                           FILE_DELETE_CHILD, everyone.GetPSID()};
   const NewEntry allow = {ACCESS_ALLOWED_ACE_TYPE, kInheritToAll,
                           kWriteGrantAccessMask, capability.GetPSID()};
+  const NewEntry fence_deny = {ACCESS_DENIED_ACE_TYPE, kInheritToAll,
+                               kFenceDenyAccessMask, marker.GetPSID()};
+  const NewEntry owner_rights = {ACCESS_ALLOWED_ACE_TYPE, kInheritToAll,
+                                 kOwnerRightsAccessMask,
+                                 OwnerRightsSid().GetPSID()};
   const NewEntry low_label = {SYSTEM_MANDATORY_LABEL_ACE_TYPE, kInheritToAll,
                               SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
                               low.GetPSID()};
-  // Both entries are written afresh, so an older entry for the capability
-  // with another shape does not linger beside the new one.
+  // Every entry is written afresh, so an older entry of either shape, or one
+  // a tool moved, does not linger beside the new one.
   auto keep = [&](const AceView& entry) {
     if (!entry.is_explicit()) {
       return true;
     }
     return !entry.Names(capability.GetPSID()) &&
-           !IsDeleteGuard(entry, everyone);
+           !IsDeleteGuard(entry, everyone) && !IsFenceDeny(entry, marker) &&
+           !IsFenceOwnerRights(entry);
   };
+  // Security: the fence is decided by order, so its entries go before
+  // anything else on the list; this list is not canonical on purpose.
+  const NewEntry fence_front[] = {allow, fence_deny, owner_rights, guard};
   std::vector<uint8_t> dacl =
-      BuildAccessList(security.dacl, base::span_from_ref(guard),
-                      base::span_from_ref(allow), keep);
+      options.shape == GrantShape::kFence
+          ? BuildAccessList(security.dacl, fence_front, {}, keep)
+          : BuildAccessList(security.dacl, base::span_from_ref(guard),
+                            base::span_from_ref(allow), keep);
   std::vector<uint8_t> label =
       BuildAccessList(nullptr, base::span_from_ref(low_label), {}, &KeepAll);
   GrantOutcome outcome;
@@ -529,9 +579,10 @@ GrantOutcome RevokeHoldingLock(const base::FilePath& directory,
     return GrantOutcome();
   }
 
-  // The guard and the label serve every capability on the directory; they
-  // leave with the last one.
+  // The guard, the fence's deny and the label serve every capability on the
+  // directory; they leave with the last one.
   const bool drop_shared = !other_capability;
+  const base::win::Sid& marker = FenceMarkerSid();
   auto keep = [&](const AceView& entry) {
     if (!entry.is_explicit()) {
       return true;
@@ -539,7 +590,9 @@ GrantOutcome RevokeHoldingLock(const base::FilePath& directory,
     if (entry.Names(capability.GetPSID())) {
       return false;
     }
-    return !(drop_shared && IsDeleteGuard(entry, everyone));
+    return !(drop_shared &&
+             (IsDeleteGuard(entry, everyone) || IsFenceDeny(entry, marker) ||
+              IsFenceOwnerRights(entry)));
   };
   std::vector<uint8_t> dacl = BuildAccessList(security.dacl, {}, {}, keep);
   std::vector<uint8_t> no_label = BuildAccessList(nullptr, {}, {}, &KeepAll);
@@ -596,7 +649,8 @@ GrantOutcome GrantWriteCapability(const base::FilePath& directory,
     return Failure(GrantStatus::kUnsupportedDescriptor, ERROR_INVALID_ACL);
   }
   // Rewriting an unchanged descriptor still walks the whole tree.
-  if (PresenceIn(security, capability, everyone, low).complete()) {
+  if (PresenceIn(security, capability, everyone, low)
+          .CompleteFor(options.shape)) {
     return GrantOutcome();
   }
 
@@ -678,6 +732,73 @@ GrantOutcome RevokeWriteCapability(const base::FilePath& directory,
   const base::win::Sid low =
       base::win::Sid::FromIntegrityLevel(SECURITY_MANDATORY_LOW_RID);
   return RevokeHoldingLock(directory, capability, everyone, low, options);
+}
+
+GrantOutcome SetFenceMarkerDeny(const base::FilePath& directory,
+                                bool present,
+                                const GrantOptions& options) {
+  base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::MAY_BLOCK);
+  if (!base::DirectoryExists(directory)) {
+    return Failure(GrantStatus::kNotADirectory, ERROR_DIRECTORY);
+  }
+  DWORD error = ERROR_SUCCESS;
+  std::optional<GrantPathLock> lock = GrantPathLock::Acquire(
+      options.lock_dir, directory, options.lock_timeout, &error);
+  if (!lock) {
+    return Failure(GrantStatus::kLockUnavailable, error);
+  }
+  DirectorySecurity security;
+  error = ReadSecurity(directory, &security);
+  if (error != ERROR_SUCCESS) {
+    return Failure(GrantStatus::kReadFailed, error);
+  }
+  if (!security.dacl) {
+    return Failure(GrantStatus::kUnsupportedDescriptor, ERROR_INVALID_ACL);
+  }
+  const base::win::Sid& marker = FenceMarkerSid();
+  const std::vector<AceView> entries = ListEntries(security.dacl);
+  const bool in_front =
+      entries.size() >= 2 &&
+      entries[0].Is(ACCESS_DENIED_ACE_TYPE, kInheritToAll,
+                    kFenceDenyAccessMask, marker.GetPSID()) &&
+      IsFenceOwnerRights(entries[1]);
+  const bool any = std::ranges::any_of(entries, [&](const AceView& entry) {
+    return IsFenceDeny(entry, marker) || IsFenceOwnerRights(entry);
+  });
+  if (present ? in_front : !any) {
+    return GrantOutcome();
+  }
+  const NewEntry front[] = {
+      {ACCESS_DENIED_ACE_TYPE, kInheritToAll, kFenceDenyAccessMask,
+       marker.GetPSID()},
+      {ACCESS_ALLOWED_ACE_TYPE, kInheritToAll, kOwnerRightsAccessMask,
+       OwnerRightsSid().GetPSID()}};
+  auto keep = [&](const AceView& entry) {
+    return !IsFenceDeny(entry, marker) && !IsFenceOwnerRights(entry);
+  };
+  std::vector<uint8_t> dacl = BuildAccessList(
+      security.dacl,
+      present ? base::span<const NewEntry>(front) : base::span<const NewEntry>(),
+      {}, keep);
+  if (dacl.empty()) {
+    return Failure(GrantStatus::kApplyFailed, ERROR_INVALID_ACL);
+  }
+  GrantOutcome outcome;
+  ApplyToTree(directory, DaclParts(security), AsList(dacl), nullptr, options,
+              &outcome);
+  return outcome;
+}
+
+bool HasFenceMarkerDeny(const base::FilePath& directory) {
+  base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::MAY_BLOCK);
+  DirectorySecurity security;
+  if (ReadSecurity(directory, &security) != ERROR_SUCCESS) {
+    return false;
+  }
+  const base::win::Sid& marker = FenceMarkerSid();
+  return std::ranges::any_of(
+      ListEntries(security.dacl),
+      [&](const AceView& entry) { return IsFenceDeny(entry, marker); });
 }
 
 std::optional<GrantPresence> ReadGrantPresence(

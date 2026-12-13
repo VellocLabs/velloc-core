@@ -107,6 +107,48 @@ TEST_F(SandboxUninstallTest, MissingAndAlreadyRevokedRootsAreSkipped) {
   EXPECT_TRUE(result.state_removed);
 }
 
+// A fenced root keeps no entry for its capability or the fence marker, on
+// the root or below it.
+TEST_F(SandboxUninstallTest, AFencedRootLosesEveryFenceEntry) {
+  const base::FilePath dir = Prepared("fenced");
+  const std::optional<base::win::Sid> capability = WorkspaceCapabilitySid(dir);
+  ASSERT_TRUE(capability);
+  ASSERT_TRUE(NamesSid(ReadDaclEntries(dir), FenceMarkerSid()));
+
+  const SandboxUninstallResult result = RemoveSandboxPreparation(settings_);
+  EXPECT_EQ(result.revoked, 1u);
+  EXPECT_TRUE(Unlabelled(dir));
+  for (const base::FilePath& path :
+       {dir, dir.AppendASCII("sub"), dir.AppendASCII("sub").AppendASCII("f")}) {
+    EXPECT_FALSE(NamesSid(ReadDaclEntries(path), FenceMarkerSid())) << path;
+    EXPECT_FALSE(NamesSid(ReadDaclEntries(path), *capability)) << path;
+  }
+  EXPECT_TRUE(result.local_low_cleared);
+}
+
+// The deny-local-low entry goes too; a stand-in folder takes the place of
+// the real LocalLow.
+TEST_F(SandboxUninstallTest, TheLocalLowEntryIsTakenOff) {
+  settings_.local_low_dir = base_.AppendASCII("local-low");
+  const base::FilePath inner = settings_.local_low_dir.AppendASCII("app");
+  ASSERT_TRUE(base::CreateDirectory(inner));
+  const base::FilePath dir = base_.AppendASCII("fenced");
+  ASSERT_TRUE(base::CreateDirectory(dir));
+  WorkspacePrepareOptions options;
+  options.shape = ConfinementShape::kFence;
+  options.deny_local_low = true;
+  ASSERT_TRUE(PrepareWorkspace(dir, settings_, options).ready());
+  ASSERT_TRUE(HasFenceMarkerDeny(settings_.local_low_dir));
+
+  const SandboxUninstallResult result = RemoveSandboxPreparation(settings_);
+  EXPECT_EQ(result.revoked, 1u);
+  EXPECT_TRUE(result.local_low_cleared);
+  EXPECT_FALSE(HasFenceMarkerDeny(settings_.local_low_dir));
+  EXPECT_FALSE(NamesSid(ReadDaclEntries(settings_.local_low_dir),
+                        FenceMarkerSid()));
+  EXPECT_FALSE(NamesSid(ReadDaclEntries(inner), FenceMarkerSid()));
+}
+
 TEST_F(SandboxUninstallTest, ARenamedRootIsRevokedWhereItIsNow) {
   const base::FilePath before = Prepared("before");
   const base::FilePath after = base_.AppendASCII("after");

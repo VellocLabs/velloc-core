@@ -31,12 +31,16 @@ struct SandboxUninstallResult {
   TempSweepResult temp;
   // `settings.state_dir` was deleted: the record and every lock file.
   bool state_removed = false;
+  // The fence marker's deny entry is off `settings.local_low_dir`, or was
+  // never there.
+  bool local_low_cleared = false;
 };
 
 // Contract: undoes what preparation left on disk for the current user
 // (F-44): revokes every recorded root as `RevokeWorkspace` does, following
 // a folder renamed or moved on its volume, deletes the private temp
-// directories no live session holds, then deletes `settings.state_dir` when
+// directories no live session holds, takes the deny-local-low entry off
+// `settings.local_low_dir`, then deletes `settings.state_dir` when
 // no recorded root is left. A root found nowhere is skipped. Revokes stop once `budget` has passed; a root stopped part way
 // may keep the label on objects the walk had not reached. Never fails as a
 // whole: the result says what was left. Blocking; meant for the uninstaller.

@@ -4,11 +4,13 @@
 
 #include "custom_browser/utility/nexus/shell/sandbox/confined_token_win.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/memory/ptr_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/win/access_control_list.h"
+#include "custom_browser/utility/nexus/shell/sandbox/grant_capability_sid_win.h"
 
 namespace nexus {
 
@@ -23,10 +25,48 @@ base::unexpected<ConfinedTokenError> Fail(const char* step, DWORD win32_error) {
   return base::unexpected(ConfinedTokenError{step, win32_error});
 }
 
+// Names the token's user as its owner. An elevated process owns its token as
+// the Administrators group, and a named pipe grants write to its creator
+// through the owner only, so a pipe a fenced child made would refuse its own
+// write end. Only a shape that lists the user in its restricting SIDs can
+// pass that entry, which is why the caller asks only then (F-44).
+// SeRestorePrivilege, present but disabled in an elevated process, is what
+// names an owner other than the source token's.
+bool NameTheUserAsOwner(const base::win::AccessToken& token) {
+  const base::win::Sid user = token.User();
+  TOKEN_OWNER owner = {};
+  owner.Owner = user.GetPSID();
+  if (::SetTokenInformation(token.get(), TokenOwner, &owner, sizeof(owner))) {
+    return true;
+  }
+  if (::GetLastError() != ERROR_PRIVILEGE_NOT_HELD) {
+    return false;
+  }
+  std::optional<base::win::AccessToken> self =
+      base::win::AccessToken::FromCurrentProcess(
+          /*impersonation=*/false, TOKEN_ADJUST_PRIVILEGES);
+  if (!self) {
+    return false;
+  }
+  std::optional<bool> was_enabled = self->SetPrivilege(SE_RESTORE_NAME, true);
+  if (!was_enabled) {
+    return false;
+  }
+  const bool named =
+      ::SetTokenInformation(token.get(), TokenOwner, &owner, sizeof(owner));
+  if (!*was_enabled) {
+    self->SetPrivilege(SE_RESTORE_NAME, false);
+  }
+  return named;
+}
+
+// Which SIDs join the logon SID and Everyone on the restricting list.
+enum class Extra { kNone, kUser, kUserAndFenceMarker };
+
 ConfinedTokenShape::Result BuildStrict(ConfinementLevel level,
                                        const base::win::Sid* workspace_sid,
                                        const base::win::Sid* temp_sid,
-                                       bool with_user) {
+                                       Extra extra) {
   const bool writes = level == ConfinementLevel::kWorkspaceWrite;
   if (writes && !workspace_sid && !temp_sid) {
     return Fail("capability SID check", ERROR_INVALID_PARAMETER);
@@ -53,8 +93,11 @@ ConfinedTokenShape::Result BuildStrict(ConfinementLevel level,
     shape.restricting_sids.push_back(temp_sid->Clone());
     shape.default_dacl_sid = temp_sid->Clone();
   }
-  if (with_user) {
+  if (extra != Extra::kNone) {
     shape.restricting_sids.push_back(self->User());
+  }
+  if (extra == Extra::kUserAndFenceMarker) {
+    shape.restricting_sids.push_back(FenceMarkerSid().Clone());
   }
   return shape;
 }
@@ -76,7 +119,7 @@ ConfinedTokenShape::Result ConfinedTokenShape::Strict(
     ConfinementLevel level,
     const base::win::Sid* workspace_sid,
     const base::win::Sid* temp_sid) {
-  return BuildStrict(level, workspace_sid, temp_sid, /*with_user=*/false);
+  return BuildStrict(level, workspace_sid, temp_sid, Extra::kNone);
 }
 
 // static
@@ -84,7 +127,15 @@ ConfinedTokenShape::Result ConfinedTokenShape::StrictWithUser(
     ConfinementLevel level,
     const base::win::Sid* workspace_sid,
     const base::win::Sid* temp_sid) {
-  return BuildStrict(level, workspace_sid, temp_sid, /*with_user=*/true);
+  return BuildStrict(level, workspace_sid, temp_sid, Extra::kUser);
+}
+
+// static
+ConfinedTokenShape::Result ConfinedTokenShape::Fence(
+    const base::win::Sid* workspace_sid,
+    const base::win::Sid* temp_sid) {
+  return BuildStrict(ConfinementLevel::kWorkspaceWrite, workspace_sid,
+                     temp_sid, Extra::kUserAndFenceMarker);
 }
 
 // static
@@ -128,6 +179,16 @@ ConfinedToken::Result ConfinedToken::CreateFrom(
       shape.restricting_sids, kConfinedTokenAccess);
   if (!token) {
     return Fail("CreateRestrictedToken", ::GetLastError());
+  }
+
+  // A named pipe admits write only through an entry for a restricting SID, so
+  // only a shape that lists the user can gain anything from owning the token
+  // as the user; the strict shape deliberately leaves the user out (F-44).
+  const base::win::Sid user = token->User();
+  if (std::ranges::find(shape.restricting_sids, user) !=
+          shape.restricting_sids.end() &&
+      token->Owner() != user && !NameTheUserAsOwner(*token)) {
+    return Fail("SetTokenInformation(TokenOwner)", ::GetLastError());
   }
 
   if (shape.low_integrity &&

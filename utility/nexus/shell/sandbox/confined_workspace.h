@@ -31,6 +31,24 @@ class PreparedWriteRoot : public base::RefCountedThreadSafe<PreparedWriteRoot> {
   friend class base::RefCountedThreadSafe<PreparedWriteRoot>;
 };
 
+// How a workspace-write call is confined, as the runtime picks it per call
+// (F-44). A backend maps each to its own mechanism; one with a single
+// mechanism treats them alike.
+enum class ConfinementShape {
+  // Each prepared root admits its own call and no other one.
+  kFence,
+  // Every prepared root is writable to every call.
+  kRelaxed,
+  // Like the fence, at the cost of named pipes.
+  kStrict,
+};
+
+inline constexpr ConfinementShape kDefaultConfinementShape =
+    ConfinementShape::kFence;
+
+// The id of a shape on the bridge: "fence", "relaxed" or "strict".
+const char* ConfinementShapeId(ConfinementShape shape);
+
 enum class WorkspacePrepareStatus {
   kReady,
   // See `WorkspacePrepareResult::reason`.
@@ -53,11 +71,15 @@ struct ConfinedWorkspaceSettings {
   ConfinedWorkspaceSettings& operator=(const ConfinedWorkspaceSettings&);
   ~ConfinedWorkspaceSettings();
 
-  // `~/.velloc/sandbox` and the user's temp directory.
+  // `~/.velloc/sandbox`, the user's temp directory and, on Windows, the
+  // user's `AppData\LocalLow`.
   static ConfinedWorkspaceSettings ForCurrentUser();
 
   base::FilePath state_dir;
   base::FilePath temp_root;
+  // Where `WorkspacePrepareOptions::deny_local_low` applies; empty where the
+  // platform has no such folder.
+  base::FilePath local_low_dir;
 };
 
 struct WorkspacePrepareOptions {
@@ -72,6 +94,12 @@ struct WorkspacePrepareOptions {
   base::RepeatingCallback<void(uint64_t done, uint64_t failed)> progress;
   // Asked between objects; true stops the work.
   base::RepeatingCallback<bool()> cancelled;
+  // The shape the workspace is prepared for. A workspace prepared for
+  // another shape is switched in the same walk.
+  ConfinementShape shape = kDefaultConfinementShape;
+  // With `kFence` only: also close `local_low_dir` to fenced calls; false
+  // opens it again. Other shapes leave it as it is.
+  bool deny_local_low = false;
 };
 
 struct WorkspacePrepareResult {
@@ -118,8 +146,35 @@ WorkspacePrepareResult RevokeWorkspace(
     const ConfinedWorkspaceSettings& settings,
     const WorkspacePrepareOptions& options);
 
-// True when `workspace` is prepared. Blocking; reads, never writes.
-bool IsWorkspacePrepared(const base::FilePath& workspace);
+// What a workspace is prepared for now.
+struct WorkspaceReadiness {
+  WorkspaceReadiness();
+  WorkspaceReadiness(WorkspaceReadiness&&);
+  WorkspaceReadiness& operator=(WorkspaceReadiness&&);
+  ~WorkspaceReadiness();
+
+  // Prepared for the shape asked about.
+  bool prepared = false;
+  // Empty when prepared; else "not-prepared", "acl-reordered" (what
+  // preparation wrote was moved by another tool) or
+  // "workspace-shape-mismatch" (prepared for another shape). A prepare for
+  // the asked shape repairs any of them.
+  std::string reason;
+  // The shapes a call may use on the workspace now.
+  std::vector<ConfinementShape> prepared_shapes;
+  // `local_low_dir` is closed to fenced calls now.
+  bool deny_local_low = false;
+};
+
+// Contract: reads, never writes. Blocking.
+WorkspaceReadiness ReadWorkspaceReadiness(
+    const base::FilePath& workspace,
+    ConfinementShape shape,
+    const ConfinedWorkspaceSettings& settings);
+
+// True when `workspace` is prepared for `shape`. Blocking; reads only.
+bool IsWorkspacePrepared(const base::FilePath& workspace,
+                         ConfinementShape shape = kDefaultConfinementShape);
 
 }  // namespace nexus
 

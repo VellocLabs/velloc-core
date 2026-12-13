@@ -47,8 +47,7 @@ struct ConfinedTokenShape {
 
   using Result = base::expected<ConfinedTokenShape, ConfinedTokenError>;
 
-  // No level uses this shape; it keeps a workspace's grant from opening
-  // another workspace, at the cost of piped .NET and npm child processes.
+  // The strict shape; named pipes fail under it (piped .NET and npm children).
   // Write-restricted to the logon SID and Everyone, which process start-up
   // needs at every level, plus the capability SIDs at `kWorkspaceWrite`
   // (at least one is required there; `kReadOnly` leaves them out, so a grant
@@ -66,9 +65,18 @@ struct ConfinedTokenShape {
                                const base::win::Sid* workspace_sid,
                                const base::win::Sid* temp_sid);
 
-  // Low integrity alone, with no restricting SIDs: the shape workspace-write
-  // uses. Every directory labelled Low is writable, and no default DACL entry
-  // is needed.
+  // The fenced shape workspace-write uses by default (F-44):
+  // `StrictWithUser` at `kWorkspaceWrite` with the fence marker on the
+  // restricting list as well. The user SID lets the second check pass where
+  // the user may write, so pipes and process start-up work; the marker meets
+  // the deny entry each prepared root carries right behind its own allow
+  // entry, so only the roots whose capability is on this token are writable.
+  // At least one capability SID is required.
+  static Result Fence(const base::win::Sid* workspace_sid,
+                      const base::win::Sid* temp_sid);
+
+  // Low integrity alone, with no restricting SIDs: the relaxed shape. Every
+  // directory labelled Low is writable, and no default DACL entry is needed.
   static ConfinedTokenShape LowIntegrityOnly();
 
   bool write_restricted = true;
@@ -91,7 +99,8 @@ class ConfinedToken : public base::RefCountedThreadSafe<ConfinedToken> {
   using Result =
       base::expected<scoped_refptr<ConfinedToken>, ConfinedTokenError>;
 
-  // Derives the token from the current process token.
+  // Derives the token from the current process token, owned by the user
+  // even when that process is elevated (F-44).
   static Result Create(const ConfinedTokenShape& shape);
 
   // Derives the token from `source`, which needs TOKEN_DUPLICATE access.

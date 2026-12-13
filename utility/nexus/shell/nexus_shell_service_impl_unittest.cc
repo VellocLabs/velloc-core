@@ -36,6 +36,10 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(IS_WIN)
+#include "custom_browser/utility/nexus/shell/sandbox/grant_test_util_win.h"
+#endif
+
 namespace nexus {
 namespace {
 
@@ -1287,11 +1291,12 @@ class WorkspaceProgressRecorder : public mojom::WorkspacePrepareObserver {
 mojom::WorkspacePrepareResultPtr RunPrepare(
     mojo::Remote<mojom::NexusShellService>& remote,
     const base::FilePath& root,
-    WorkspaceProgressRecorder* recorder) {
+    WorkspaceProgressRecorder* recorder,
+    mojom::ConfinementShape shape = mojom::ConfinementShape::kFence) {
   mojom::WorkspacePrepareResultPtr result;
   base::RunLoop loop;
   remote->PrepareWorkspace(
-      root, recorder->Bind(),
+      root, shape, /*deny_local_low=*/false, recorder->Bind(),
       base::BindLambdaForTesting(
           [&](mojom::WorkspacePrepareResultPtr answer) {
             result = std::move(answer);
@@ -1318,23 +1323,35 @@ mojom::WorkspacePrepareResultPtr RunRevoke(
   return result;
 }
 
-bool RunReadiness(mojo::Remote<mojom::NexusShellService>& remote,
-                  const base::FilePath& root) {
-  bool prepared = false;
+mojom::WorkspaceReadinessPtr RunReadinessFor(
+    mojo::Remote<mojom::NexusShellService>& remote,
+    const base::FilePath& root,
+    mojom::ConfinementShape shape) {
+  mojom::WorkspaceReadinessPtr readiness;
   base::RunLoop loop;
   remote->IsWorkspacePrepared(
-      root, base::BindLambdaForTesting([&](bool answer) {
-        prepared = answer;
+      root, shape,
+      base::BindLambdaForTesting([&](mojom::WorkspaceReadinessPtr answer) {
+        readiness = std::move(answer);
         loop.Quit();
       }));
   loop.Run();
-  return prepared;
+  return readiness;
+}
+
+bool RunReadiness(mojo::Remote<mojom::NexusShellService>& remote,
+                  const base::FilePath& root) {
+  mojom::WorkspaceReadinessPtr readiness =
+      RunReadinessFor(remote, root, mojom::ConfinementShape::kFence);
+  return readiness && readiness->prepared;
 }
 
 mojom::ShellSpawnOptionsPtr ConfinedShellOptions(const base::FilePath& root,
                                                  const std::string& session_id,
                                                  mojom::ConfinementLevel level,
-                                                 const std::string& marker) {
+                                                 const std::string& marker,
+                                                 mojom::ConfinementShape shape =
+                                                     mojom::ConfinementShape::kFence) {
   auto options = mojom::ShellSpawnOptions::New();
   options->command = "cmd";
   options->args = {"/C", "echo " + marker};
@@ -1346,6 +1363,7 @@ mojom::ShellSpawnOptionsPtr ConfinedShellOptions(const base::FilePath& root,
   policy->level = level;
   policy->workspace_root = root;
   policy->session_id = session_id;
+  policy->shape = shape;
   options->confinement = std::move(policy);
   return options;
 }
@@ -1377,7 +1395,10 @@ TEST(NexusShellServiceImplTest, ConfinementBackendOverMojoDescribesTheHost) {
   EXPECT_FALSE(backend->confines->reads);
   EXPECT_FALSE(backend->confines->network);
   EXPECT_EQ(backend->preparation, "persistent");
-  EXPECT_EQ(backend->gaps.size(), 3u);
+  // The fenced shape, the default: another prepared workspace is closed.
+  EXPECT_EQ(backend->gaps,
+            (std::vector<std::string>{"shared-low-trust-folders", "hard-links",
+                                      "edited-permissions-close-workspace"}));
   EXPECT_EQ(backend->denial_signatures.size(), 8u);
   // Held to the end of a line, so an ssh sign-in refusal is no denial.
   EXPECT_TRUE(std::ranges::contains(backend->denial_signatures, "Permission denied$"));
@@ -1388,6 +1409,136 @@ TEST(NexusShellServiceImplTest, ConfinementBackendOverMojoDescribesTheHost) {
   EXPECT_EQ(backend->temp_variables[1], "TEMP");
 }
 
+TEST(NexusShellServiceImplTest, ConfinementBackendDescribesEveryShape) {
+  base::test::TaskEnvironment task_environment;
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  mojom::ConfinementBackendPtr backend;
+  base::RunLoop loop;
+  remote->GetConfinementBackend(
+      base::BindLambdaForTesting([&](mojom::ConfinementBackendPtr answer) {
+        backend = std::move(answer);
+        loop.Quit();
+      }));
+  loop.Run();
+  ASSERT_TRUE(backend);
+  EXPECT_EQ(backend->shapes,
+            (std::vector<std::string>{"fence", "relaxed", "strict"}));
+  EXPECT_EQ(backend->default_shape, "fence");
+  EXPECT_EQ(backend->options, (std::vector<std::string>{"deny-local-low"}));
+  ASSERT_EQ(backend->gaps_by_shape.size(), 3u);
+  EXPECT_EQ(backend->gaps_by_shape["fence"], backend->gaps);
+  EXPECT_EQ(backend->gaps_by_shape["relaxed"],
+            (std::vector<std::string>{"other-prepared-workspaces",
+                                      "shared-low-trust-folders",
+                                      "hard-links"}));
+  EXPECT_EQ(backend->gaps_by_shape["strict"],
+            (std::vector<std::string>{"hard-links"}));
+  EXPECT_TRUE(backend->model_notes_by_shape["fence"].empty());
+  EXPECT_FALSE(backend->model_notes_by_shape["strict"].empty());
+}
+
+// A root serves the shapes it was prepared for and no other: a call with
+// another shape is refused with its own code, never run with the shape the
+// root has, until the root is prepared again.
+// A fenced call reads the root again: a list another tool reordered after
+// the service saw the root prepared is refused, not run against a fence
+// that no longer holds.
+TEST(NexusShellServiceImplTest, AFencedCallSeesAReorderAfterItRan) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  service.SetLocalLowDirForTesting(base::FilePath());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  WorkspaceProgressRecorder recorder;
+  mojom::WorkspacePrepareResultPtr prepared =
+      RunPrepare(remote, tmp.GetPath(), &recorder);
+  ASSERT_TRUE(prepared && prepared->ready);
+  const ExecResponse before = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-reorder",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-reorder-before"));
+  ASSERT_TRUE(before.ok) << before.error_code.value_or("");
+
+  ASSERT_TRUE(ReorderDaclCanonically(tmp.GetPath())) << ::GetLastError();
+  const ExecResponse after = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-reorder",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-reorder-after"));
+  EXPECT_FALSE(after.ok);
+  EXPECT_EQ(after.error_code.value_or(""), "WORKSPACE_NOT_PREPARED");
+}
+
+TEST(NexusShellServiceImplTest, ExecRefusesAShapeTheRootIsNotPreparedFor) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  WorkspaceProgressRecorder recorder;
+  mojom::WorkspacePrepareResultPtr relaxed = RunPrepare(
+      remote, tmp.GetPath(), &recorder, mojom::ConfinementShape::kRelaxed);
+  ASSERT_TRUE(relaxed && relaxed->ready);
+
+  mojom::WorkspaceReadinessPtr fence = RunReadinessFor(
+      remote, tmp.GetPath(), mojom::ConfinementShape::kFence);
+  ASSERT_TRUE(fence);
+  EXPECT_FALSE(fence->prepared);
+  EXPECT_EQ(fence->reason, "workspace-shape-mismatch");
+  EXPECT_EQ(fence->prepared_shapes,
+            (std::vector<mojom::ConfinementShape>{
+                mojom::ConfinementShape::kRelaxed,
+                mojom::ConfinementShape::kStrict}));
+  EXPECT_TRUE(RunReadinessFor(remote, tmp.GetPath(),
+                              mojom::ConfinementShape::kStrict)
+                  ->prepared);
+
+  const ExecResponse refused = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-shape",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-shape-refused",
+                                   mojom::ConfinementShape::kFence));
+  EXPECT_FALSE(refused.ok);
+  EXPECT_EQ(refused.error_code.value_or(""), "WORKSPACE_SHAPE_MISMATCH")
+      << refused.error_message.value_or("");
+
+  for (mojom::ConfinementShape shape : {mojom::ConfinementShape::kRelaxed,
+                                        mojom::ConfinementShape::kStrict}) {
+    const ExecResponse ran = RunExec(
+        remote, ConfinedShellOptions(tmp.GetPath(), "session-shape",
+                                     mojom::ConfinementLevel::kWorkspaceWrite,
+                                     "nexus-shape-ok", shape));
+    EXPECT_TRUE(ran.ok) << ran.error_code.value_or("") << " "
+                        << ran.error_message.value_or("");
+  }
+
+  // Switching the root to the fence closes it to the plain shapes.
+  WorkspaceProgressRecorder switch_recorder;
+  mojom::WorkspacePrepareResultPtr fenced = RunPrepare(
+      remote, tmp.GetPath(), &switch_recorder, mojom::ConfinementShape::kFence);
+  ASSERT_TRUE(fenced && fenced->ready);
+  EXPECT_TRUE(fenced->changed);
+  EXPECT_TRUE(RunReadiness(remote, tmp.GetPath()));
+  const ExecResponse fenced_run = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-shape",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-shape-fenced"));
+  EXPECT_TRUE(fenced_run.ok) << fenced_run.error_code.value_or("");
+  const ExecResponse relaxed_run = RunExec(
+      remote, ConfinedShellOptions(tmp.GetPath(), "session-shape",
+                                   mojom::ConfinementLevel::kWorkspaceWrite,
+                                   "nexus-shape-relaxed",
+                                   mojom::ConfinementShape::kRelaxed));
+  EXPECT_EQ(relaxed_run.error_code.value_or(""), "WORKSPACE_SHAPE_MISMATCH");
+}
+
 TEST(NexusShellServiceImplTest, WorkspacePrepareReadinessAndRevoke) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
@@ -1395,6 +1546,8 @@ TEST(NexusShellServiceImplTest, WorkspacePrepareReadinessAndRevoke) {
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
 
   WorkspaceProgressRecorder recorder;
   mojom::WorkspacePrepareResultPtr prepared =
@@ -1426,6 +1579,8 @@ TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
   base::WaitableEvent release;
   std::atomic<bool> held_once{false};
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
   // Release the gated worker on every exit path, a failed expectation included;
   // declared after `service` so it runs before the service is torn down.
   base::ScopedClosureRunner release_gate(
@@ -1448,7 +1603,8 @@ TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
   mojom::WorkspacePrepareResultPtr first;
   base::RunLoop first_loop;
   remote->PrepareWorkspace(
-      root.GetPath(), first_recorder.Bind(),
+      root.GetPath(), mojom::ConfinementShape::kFence, /*deny_local_low=*/false,
+      first_recorder.Bind(),
       base::BindLambdaForTesting([&](mojom::WorkspacePrepareResultPtr answer) {
         first = std::move(answer);
         first_loop.Quit();
@@ -1527,13 +1683,16 @@ TEST(NexusShellServiceImplTest, CancelAfterTheWalkStillUndoesThePrepare) {
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
   std::optional<AfterWorkGate> gate(std::in_place, service);
 
   WorkspaceProgressRecorder recorder;
   mojom::WorkspacePrepareResultPtr first;
   base::RunLoop first_loop;
   remote->PrepareWorkspace(
-      root.GetPath(), recorder.Bind(),
+      root.GetPath(), mojom::ConfinementShape::kFence, /*deny_local_low=*/false,
+      recorder.Bind(),
       base::BindLambdaForTesting([&](mojom::WorkspacePrepareResultPtr answer) {
         first = std::move(answer);
         first_loop.Quit();
@@ -1571,6 +1730,8 @@ TEST(NexusShellServiceImplTest, CancelKeepsAnEarlierPreparation) {
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
   WorkspaceProgressRecorder recorder;
   const mojom::WorkspacePrepareResultPtr prepared =
       RunPrepare(remote, root.GetPath(), &recorder);
@@ -1582,7 +1743,8 @@ TEST(NexusShellServiceImplTest, CancelKeepsAnEarlierPreparation) {
   mojom::WorkspacePrepareResultPtr again;
   base::RunLoop again_loop;
   remote->PrepareWorkspace(
-      root.GetPath(), again_recorder.Bind(),
+      root.GetPath(), mojom::ConfinementShape::kFence, /*deny_local_low=*/false,
+      again_recorder.Bind(),
       base::BindLambdaForTesting([&](mojom::WorkspacePrepareResultPtr answer) {
         again = std::move(answer);
         again_loop.Quit();
@@ -1625,6 +1787,8 @@ TEST(NexusShellServiceImplTest, WorkspaceProgressIsThrottledByTime) {
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
   WorkspaceProgressRecorder recorder;
   const base::ElapsedTimer timer;
   const mojom::WorkspacePrepareResultPtr prepared =
@@ -1723,6 +1887,8 @@ TEST(NexusShellServiceImplTest, ExecRunsConfinedInAPreparedWorkspace) {
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  // No test touches the real LocalLow.
+  service.SetLocalLowDirForTesting(base::FilePath());
   ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
 
   WorkspaceProgressRecorder recorder;

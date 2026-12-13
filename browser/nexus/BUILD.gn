@@ -1550,6 +1550,7 @@ source_set("unit_tests") {
     "api/network/nexus_websocket_connection_unittest.cc",
     "api/remote_access/nexus_remote_access_bridge_adapter_unittest.cc",
     "api/secrets/nexus_secrets_bridge_adapter_unittest.cc",
+    "api/confinement/nexus_confinement_bridge_adapter_unittest.cc",
     "api/shell/confinement_policy_input_unittest.cc",
     "api/shell/nexus_persistent_shells_unittest.cc",
     "api/shell/nexus_shell_bridge_adapter_unittest.cc",

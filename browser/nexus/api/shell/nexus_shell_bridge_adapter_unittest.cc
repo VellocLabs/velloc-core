@@ -232,7 +232,12 @@ TEST_F(NexusShellBridgeAdapterTest, SpawnRefusesAMalformedConfinement) {
   Dispatch("spawn", ConfinedSpawnPayload(ConfinementInput(
                         "workspace-write", "C:\\work\\project", "")));
   EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
-  EXPECT_EQ(delegate_.error_count, 3);
+  base::DictValue unknown_shape =
+      ConfinementInput("workspace-write", "C:\\work\\project", "session-1");
+  unknown_shape.Set("shape", "lua");
+  Dispatch("spawn", ConfinedSpawnPayload(std::move(unknown_shape)));
+  EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+  EXPECT_EQ(delegate_.error_count, 4);
   EXPECT_EQ(delegate_.success_count, 0);
 
   // A well-formed policy passes validation; with no profile the call then

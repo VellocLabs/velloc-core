@@ -2,13 +2,23 @@
   "$schema": "../../../codegen/api_schema.json",
   "name": "prepare",
   "struct_name": "ConfinementPrepare",
-  "description": "Prepare a workspace root so a confined command may write in it (F-44 R39). Answers { ready, reason, systemError, changed, objectsDone, objectsFailed, failedObjects }; progress arrives as `onWorkspaceProgress` events carrying this call's request id.",
+  "description": "Prepare a workspace root for one confinement shape so a confined command may write in it (F-44 R39). A root prepared for another shape is switched in the same walk. Answers { ready, reason, systemError, changed, objectsDone, objectsFailed, failedObjects, shape }; progress arrives as `onWorkspaceProgress` events carrying this call's request id.",
   "inputs": [
     {
       "name": "root",
       "type": "string",
       "required": true,
       "description": "Absolute path of the workspace root."
+    },
+    {
+      "name": "shape",
+      "type": "string",
+      "description": "Confinement shape id from the backend's `shapes`; omitted means the backend's `defaultShape`. An unknown id is refused with INVALID_ARGS."
+    },
+    {
+      "name": "options",
+      "type": "array<string>",
+      "description": "Option ids from the backend's `options`; each is off unless listed. An unknown id, or one the shape does not take, is refused with INVALID_ARGS."
     }
   ],
   "runtime": {

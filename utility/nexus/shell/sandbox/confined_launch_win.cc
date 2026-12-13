@@ -5,6 +5,7 @@
 #include "custom_browser/utility/nexus/shell/sandbox/confined_launch_win.h"
 
 #include <algorithm>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -15,6 +16,8 @@
 #include "base/process/environment_internal.h"
 #include "base/win/scoped_process_information.h"
 #include "base/win/startup_information.h"
+#include "custom_browser/utility/nexus/shell/sandbox/grant_capability_sid_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/grant_root_check_win.h"
 
 namespace nexus {
 
@@ -48,6 +51,38 @@ class TokenLaunchState : public ConfinedLaunchState {
   const scoped_refptr<ConfinedToken> token_;
 };
 
+// The token of `shape` (F-44). Fenced and strict name the capabilities
+// preparation derived from the resolved workspace and the temp directory's
+// own path; relaxed is Low integrity alone, so the child writes wherever a
+// directory is labelled Low.
+ConfinedTokenShape::Result ShapeFor(ConfinementShape shape,
+                                    const base::FilePath& workspace_root,
+                                    const base::FilePath& temp_dir) {
+  if (shape == ConfinementShape::kRelaxed) {
+    return ConfinedTokenShape::LowIntegrityOnly();
+  }
+  std::optional<base::win::Sid> workspace_sid;
+  DWORD error = ERROR_SUCCESS;
+  if (const std::optional<base::FilePath> root =
+          ResolveGrantDirectory(workspace_root, &error)) {
+    workspace_sid = WorkspaceCapabilitySid(*root);
+  }
+  if (!workspace_sid) {
+    return base::unexpected(ConfinedTokenError{
+        "workspace capability", error != ERROR_SUCCESS
+                                    ? error
+                                    : static_cast<DWORD>(ERROR_INVALID_SID)});
+  }
+  const std::optional<base::win::Sid> temp_sid =
+      temp_dir.empty() ? std::nullopt : TempCapabilitySid(temp_dir);
+  const base::win::Sid* temp = temp_sid ? &*temp_sid : nullptr;
+  if (shape == ConfinementShape::kStrict) {
+    return ConfinedTokenShape::Strict(ConfinementLevel::kWorkspaceWrite,
+                                      &*workspace_sid, temp);
+  }
+  return ConfinedTokenShape::Fence(&*workspace_sid, temp);
+}
+
 }  // namespace
 
 scoped_refptr<const ConfinedLaunchState> MakeConfinedLaunchState(
@@ -71,14 +106,17 @@ bool CanLaunchConfined(const ConfinedLaunch& launch) {
 base::expected<ConfinedLaunch, std::string> PrepareConfinedLaunch(
     ConfinementLevel level,
     const base::FilePath& workspace_root,
-    const base::FilePath& temp_dir) {
+    const base::FilePath& temp_dir,
+    ConfinementShape shape) {
   if (level != ConfinementLevel::kWorkspaceWrite) {
     return base::unexpected("read-only confinement is not available");
   }
-  // Workspace-write is Low integrity alone: the child writes where a
-  // directory is labelled Low and nowhere else.
-  ConfinedToken::Result token =
-      ConfinedToken::Create(ConfinedTokenShape::LowIntegrityOnly());
+  ConfinedTokenShape::Result token_shape =
+      ShapeFor(shape, workspace_root, temp_dir);
+  if (!token_shape.has_value()) {
+    return base::unexpected(token_shape.error().ToString());
+  }
+  ConfinedToken::Result token = ConfinedToken::Create(token_shape.value());
   if (!token.has_value()) {
     return base::unexpected(token.error().ToString());
   }

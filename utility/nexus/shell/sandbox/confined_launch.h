@@ -12,6 +12,7 @@
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/types/expected.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
 
 namespace nexus {
 
@@ -77,7 +78,8 @@ inline constexpr char kConfinementUnavailableCode[] =
 // True when this platform's backend can start a child confined by `launch`.
 bool CanLaunchConfined(const ConfinedLaunch& launch);
 
-// Has the platform's backend prepare a confined launch at `level`.
+// Has the platform's backend prepare a confined launch at `level`, in
+// `shape` (F-44).
 //
 // Contract: on success the result carries the three inputs and the
 // backend's state, and `CanLaunchConfined` holds for it. Otherwise the
@@ -87,7 +89,8 @@ bool CanLaunchConfined(const ConfinedLaunch& launch);
 base::expected<ConfinedLaunch, std::string> PrepareConfinedLaunch(
     ConfinementLevel level,
     const base::FilePath& workspace_root,
-    const base::FilePath& temp_dir);
+    const base::FilePath& temp_dir,
+    ConfinementShape shape);
 
 // How much of what a backend describes it applies on this machine.
 enum class ConfinementEnforcement {

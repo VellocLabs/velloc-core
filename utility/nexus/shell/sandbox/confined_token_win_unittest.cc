@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -252,6 +253,43 @@ TEST(ConfinedTokenTest, ASourceThatCannotBeDuplicatedIsAnError) {
             static_cast<DWORD>(ERROR_ACCESS_DENIED));
   EXPECT_NE(result.error().ToString().find("CreateRestrictedToken"),
             std::string::npos);
+}
+
+// A named pipe's creator entry takes its SID from the token owner, and the
+// second write check needs that SID among the restricting SIDs; the fence
+// names the user, so the token must be owned by the user (F-44).
+TEST(ConfinedTokenTest, AFencedTokenIsOwnedByTheUser) {
+  const base::win::Sid workspace = base::win::Sid::GenerateRandomSid();
+  scoped_refptr<ConfinedToken> token =
+      MakeToken(ConfinementLevel::kWorkspaceWrite, &workspace, nullptr,
+                Shape::kFence);
+  ASSERT_TRUE(token);
+  std::optional<base::win::AccessToken> view = Inspect(*token);
+  ASSERT_TRUE(view);
+  EXPECT_EQ(Sddl(view->User()), Sddl(view->Owner()));
+  const std::vector<std::wstring> sids = RestrictingSids(*view);
+  EXPECT_NE(std::find(sids.begin(), sids.end(), Sddl(view->Owner())),
+            sids.end());
+}
+
+// The token of an elevated process is owned by the Administrators group, and
+// a token derived from it would own the pipes its children make as that
+// group, which the fence does not list (F-44).
+TEST(ConfinedTokenTest, AnElevatedProcessYieldsAUserOwnedToken) {
+  std::optional<base::win::AccessToken> self =
+      base::win::AccessToken::FromCurrentProcess();
+  ASSERT_TRUE(self);
+  if (self->Owner() == self->User()) {
+    GTEST_SKIP() << "the process token is already owned by its user";
+  }
+  const base::win::Sid workspace = base::win::Sid::GenerateRandomSid();
+  scoped_refptr<ConfinedToken> token =
+      MakeToken(ConfinementLevel::kWorkspaceWrite, &workspace, nullptr,
+                Shape::kFence);
+  ASSERT_TRUE(token);
+  std::optional<base::win::AccessToken> view = Inspect(*token);
+  ASSERT_TRUE(view);
+  EXPECT_EQ(Sddl(view->User()), Sddl(view->Owner()));
 }
 
 TEST(ConfinedTokenTest, BuildingATokenLeavesThisProcessUnrestricted) {

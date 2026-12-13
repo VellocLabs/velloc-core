@@ -61,6 +61,7 @@ GrantOptions GrantEnvironment::MakeOptions(
   options.lock_dir = lock_dir;
   options.lock_timeout = lock_timeout;
   options.progress = std::move(progress);
+  options.shape = shape;
   return options;
 }
 

@@ -25,7 +25,7 @@ ChildProcessRequest CmdRequest(const base::FilePath& cwd,
                                const std::wstring& script);
 
 // Which `ConfinedTokenShape` a test token takes.
-enum class Shape { kStrict, kStrictWithUser, kLowIntegrityOnly };
+enum class Shape { kStrict, kStrictWithUser, kLowIntegrityOnly, kFence };
 
 // A confined token of `shape` for `level`, or null with a test failure
 // recorded.

@@ -103,7 +103,12 @@ source_set("confined_launch") {
     sources += [ "sandbox/confined_launch_unsupported.cc" ]
   }
 
-  public_deps = [ "//base" ]
+  # The shape enum (in the public header) and the capability SIDs a token
+  # carries.
+  public_deps = [
+    ":sandbox_grant",
+    "//base",
+  ]
 }
 
 # Media Read processors (images, notebooks, PDFs). CPU-heavy media work lives in
@@ -317,6 +322,7 @@ source_set("sandbox_grant_unit_tests") {
     sources += [
       "sandbox/acl_grant_win_unittest.cc",
       "sandbox/confined_workspace_win_unittest.cc",
+      "sandbox/fence_grant_win_unittest.cc",
       "sandbox/grant_capability_sid_win_unittest.cc",
       "sandbox/grant_test_util_win.cc",
       "sandbox/grant_test_util_win.h",
@@ -368,6 +374,7 @@ source_set("unit_tests") {
   if (is_win) {
     sources += [
       "pty_child_process_unittest.cc",
+      "sandbox/confined_fence_win_unittest.cc",
       "sandbox/confined_launch_win_unittest.cc",
       "sandbox/confined_token_win_unittest.cc",
       "sandbox/prepared_root_record_tamper_win_unittest.cc",
@@ -387,6 +394,9 @@ source_set("unit_tests") {
     ":pty_console_host",
     ":safe_command_policy",
     ":sandbox_grant",
+
+    # ReadDaclEntries() and the reorder helper for the fence tests.
+    ":sandbox_grant_unit_tests",
     ":shell_resolver",
     ":streaming_child_process",
     ":wrapper_command_line",

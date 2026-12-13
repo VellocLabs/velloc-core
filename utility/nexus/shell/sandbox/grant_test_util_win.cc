@@ -7,7 +7,9 @@
 #include <aclapi.h>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include "base/files/file_util.h"
 #include "base/win/access_token.h"
@@ -124,6 +126,57 @@ std::optional<base::test::FilePathReparsePoint> CreateJunction(
     return std::nullopt;
   }
   return base::test::FilePathReparsePoint::Create(link, target);
+}
+
+bool ReorderDaclCanonically(const base::FilePath& path) {
+  PACL dacl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (::GetNamedSecurityInfoW(path.value().c_str(), SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              &dacl, nullptr, &descriptor) != ERROR_SUCCESS) {
+    return false;
+  }
+  std::unique_ptr<void, decltype(&::LocalFree)> owned(descriptor,
+                                                      &::LocalFree);
+  std::vector<ACE_HEADER*> denies;
+  std::vector<ACE_HEADER*> allows;
+  std::vector<ACE_HEADER*> inherited_entries;
+  for (DWORD index = 0; dacl && index < dacl->AceCount; ++index) {
+    void* raw = nullptr;
+    if (!::GetAce(dacl, index, &raw)) {
+      return false;
+    }
+    auto* header = static_cast<ACE_HEADER*>(raw);
+    const bool inherited = header->AceFlags & INHERITED_ACE;
+    const bool deny = header->AceType == ACCESS_DENIED_ACE_TYPE;
+    (inherited ? inherited_entries : deny ? denies : allows).push_back(header);
+  }
+  std::vector<uint8_t> buffer(dacl->AclSize);
+  PACL reordered = reinterpret_cast<PACL>(buffer.data());
+  if (!::InitializeAcl(reordered, dacl->AclSize, dacl->AclRevision)) {
+    return false;
+  }
+  for (const auto* group : {&denies, &allows, &inherited_entries}) {
+    for (ACE_HEADER* header : *group) {
+      if (!::AddAce(reordered, dacl->AclRevision, MAXDWORD, header,
+                    header->AceSize)) {
+        return false;
+      }
+    }
+  }
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  if (!::GetSecurityDescriptorControl(descriptor, &control, &revision)) {
+    return false;
+  }
+  SECURITY_DESCRIPTOR written = {};
+  return ::InitializeSecurityDescriptor(&written,
+                                        SECURITY_DESCRIPTOR_REVISION) &&
+         ::SetSecurityDescriptorDacl(&written, TRUE, reordered, FALSE) &&
+         ::SetSecurityDescriptorControl(&written, SE_DACL_PROTECTED,
+                                        control & SE_DACL_PROTECTED) &&
+         ::SetFileSecurityW(path.value().c_str(), DACL_SECURITY_INFORMATION,
+                            &written);
 }
 
 std::wstring TestWorkspaceDacl() {

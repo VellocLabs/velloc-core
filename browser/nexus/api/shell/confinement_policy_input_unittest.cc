@@ -31,6 +31,36 @@ TEST(ConfinementPolicyInputTest, ReadsAWorkspaceWritePolicy) {
   EXPECT_EQ(read.policy->workspace_root,
             base::FilePath::FromUTF8Unsafe(kRoot));
   EXPECT_EQ(read.policy->session_id, "session-1");
+  EXPECT_EQ(read.policy->shape, mojom::ConfinementShape::kFence);
+}
+
+TEST(ConfinementPolicyInputTest, ReadsEveryShapeId) {
+  const std::pair<const char*, mojom::ConfinementShape> kShapes[] = {
+      {"fence", mojom::ConfinementShape::kFence},
+      {"relaxed", mojom::ConfinementShape::kRelaxed},
+      {"strict", mojom::ConfinementShape::kStrict},
+  };
+  for (const auto& [id, shape] : kShapes) {
+    base::DictValue input = Input("workspace-write");
+    input.Set("shape", id);
+    ConfinementPolicyInput read = ReadConfinementPolicyInput(input);
+    ASSERT_TRUE(read.ok) << id << ": " << read.error;
+    EXPECT_EQ(read.policy->shape, shape) << id;
+    EXPECT_STREQ(ConfinementShapeWireId(shape), id);
+  }
+}
+
+TEST(ConfinementPolicyInputTest, RefusesAnUnknownShapeInsteadOfDowngrading) {
+  for (const char* id : {"", "Fence", "none", "lua"}) {
+    base::DictValue input = Input("workspace-write");
+    input.Set("shape", id);
+    ConfinementPolicyInput read = ReadConfinementPolicyInput(input);
+    EXPECT_FALSE(read.ok) << id;
+    EXPECT_FALSE(read.policy) << id;
+  }
+  base::DictValue typed = Input("workspace-write");
+  typed.Set("shape", 1);
+  EXPECT_FALSE(ReadConfinementPolicyInput(typed).ok);
 }
 
 TEST(ConfinementPolicyInputTest, ReadsTheReadOnlyLevel) {

@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "base/containers/span.h"
+#include "base/no_destructor.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -19,26 +20,20 @@ namespace nexus {
 namespace {
 
 // S-1-4-<kind>-<w0>-<w1>-<w2>-<w3>: the non-unique authority, one
-// subauthority naming the kind, four carrying 128 bits of the path digest.
+// subauthority naming the kind, four carrying 128 bits of a digest: of the
+// domain and the path, or of the fence domain alone.
 constexpr BYTE kCapabilityAuthority = 4;
 constexpr uint32_t kWorkspaceKind = 0x564C5753;
 constexpr uint32_t kTempKind = 0x564C544D;
+constexpr uint32_t kFenceKind = 0x564C464D;
 constexpr BYTE kCapabilitySubAuthorityCount = 5;
 
 constexpr std::string_view kWorkspaceDomain = "velloc.shell.workspace";
 constexpr std::string_view kTempDomain = "velloc.shell.temp";
+constexpr std::string_view kFenceDomain = "velloc.shell.fence";
 
-std::optional<base::win::Sid> DeriveSid(uint32_t kind,
-                                        std::string_view domain,
-                                        const base::FilePath& path) {
-  const std::wstring folded = FoldGrantPath(path);
-  if (folded.empty()) {
-    return std::nullopt;
-  }
-  // The NUL keeps the domain and the path from running into each other.
-  std::string input(domain);
-  input.push_back('\0');
-  input.append(base::WideToUTF8(folded));
+std::optional<base::win::Sid> SidFromDigest(uint32_t kind,
+                                            std::string_view input) {
   const std::array<uint8_t, crypto::hash::kSha256Size> digest =
       crypto::hash::Sha256(input);
   const base::span<const uint8_t> bytes(digest);
@@ -56,6 +51,20 @@ std::optional<base::win::Sid> DeriveSid(uint32_t kind,
   return base::win::Sid::FromSddlString(sddl);
 }
 
+std::optional<base::win::Sid> DeriveSid(uint32_t kind,
+                                        std::string_view domain,
+                                        const base::FilePath& path) {
+  const std::wstring folded = FoldGrantPath(path);
+  if (folded.empty()) {
+    return std::nullopt;
+  }
+  // The NUL keeps the domain and the path from running into each other.
+  std::string input(domain);
+  input.push_back('\0');
+  input.append(base::WideToUTF8(folded));
+  return SidFromDigest(kind, input);
+}
+
 }  // namespace
 
 std::optional<base::win::Sid> WorkspaceCapabilitySid(
@@ -66,6 +75,12 @@ std::optional<base::win::Sid> WorkspaceCapabilitySid(
 std::optional<base::win::Sid> TempCapabilitySid(
     const base::FilePath& temp_dir) {
   return DeriveSid(kTempKind, kTempDomain, temp_dir);
+}
+
+const base::win::Sid& FenceMarkerSid() {
+  static const base::NoDestructor<base::win::Sid> marker(
+      *SidFromDigest(kFenceKind, kFenceDomain));
+  return *marker;
 }
 
 bool IsWriteCapabilitySid(PSID sid) {

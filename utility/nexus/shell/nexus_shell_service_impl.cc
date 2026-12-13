@@ -127,6 +127,39 @@ class NexusShellServiceImpl::WorkspaceOpObserver
 
 namespace {
 
+ConfinementShape FromMojom(mojom::ConfinementShape shape) {
+  switch (shape) {
+    case mojom::ConfinementShape::kFence:
+      return ConfinementShape::kFence;
+    case mojom::ConfinementShape::kRelaxed:
+      return ConfinementShape::kRelaxed;
+    case mojom::ConfinementShape::kStrict:
+      return ConfinementShape::kStrict;
+  }
+  return kDefaultConfinementShape;
+}
+
+mojom::ConfinementShape ToMojom(ConfinementShape shape) {
+  switch (shape) {
+    case ConfinementShape::kFence:
+      return mojom::ConfinementShape::kFence;
+    case ConfinementShape::kRelaxed:
+      return mojom::ConfinementShape::kRelaxed;
+    case ConfinementShape::kStrict:
+      return mojom::ConfinementShape::kStrict;
+  }
+  return mojom::ConfinementShape::kFence;
+}
+
+// The shapes a root prepared for `shape` serves: relaxed and strict share
+// one layout.
+std::vector<ConfinementShape> ShapesServedAfterPrepare(ConfinementShape shape) {
+  if (shape == ConfinementShape::kFence) {
+    return {ConfinementShape::kFence};
+  }
+  return {ConfinementShape::kRelaxed, ConfinementShape::kStrict};
+}
+
 mojom::ShellResolvedToolPtr ToMojom(const ResolvedTool& tool) {
   auto out = mojom::ShellResolvedTool::New();
   out->id = tool.id;
@@ -635,16 +668,27 @@ void NexusShellServiceImpl::GetConfinementBackend(
   backend->denial_signatures = description.denial_signatures;
   backend->model_notes = description.model_notes;
   backend->temp_variables = description.temp_variables;
+  backend->shapes = description.shapes;
+  backend->default_shape = description.default_shape;
+  backend->options = description.options;
+  for (const auto& [shape, gaps] : description.gaps_by_shape) {
+    backend->gaps_by_shape[shape] = gaps;
+  }
+  for (const auto& [shape, notes] : description.model_notes_by_shape) {
+    backend->model_notes_by_shape[shape] = notes;
+  }
   std::move(callback).Run(std::move(backend));
 }
 
 void NexusShellServiceImpl::PrepareWorkspace(
     const base::FilePath& root,
+    mojom::ConfinementShape shape,
+    bool deny_local_low,
     mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
     PrepareWorkspaceCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  StartWorkspaceOp(/*prepare=*/true, root, std::move(observer),
-                   std::move(callback));
+  StartWorkspaceOp(/*prepare=*/true, root, FromMojom(shape), deny_local_low,
+                   std::move(observer), std::move(callback));
 }
 
 void NexusShellServiceImpl::RevokeWorkspace(
@@ -652,24 +696,41 @@ void NexusShellServiceImpl::RevokeWorkspace(
     mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
     RevokeWorkspaceCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  StartWorkspaceOp(/*prepare=*/false, root, std::move(observer),
+  StartWorkspaceOp(/*prepare=*/false, root, kDefaultConfinementShape,
+                   /*deny_local_low=*/false, std::move(observer),
                    std::move(callback));
 }
 
 void NexusShellServiceImpl::IsWorkspacePrepared(
     const base::FilePath& root,
+    mojom::ConfinementShape shape,
     IsWorkspacePreparedCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (root.empty() || !root.IsAbsolute()) {
-    std::move(callback).Run(false);
+    auto readiness = mojom::WorkspaceReadiness::New();
+    readiness->reason = "not-prepared";
+    std::move(callback).Run(std::move(readiness));
     return;
   }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-      base::BindOnce(&IsWorkspacePreparedForBridge, root),
-      std::move(callback));
+      base::BindOnce(&ReadinessForBridge, root, FromMojom(shape),
+                     workspace_settings_),
+      base::BindOnce(
+          [](IsWorkspacePreparedCallback callback,
+             WorkspaceReadiness readiness) {
+            auto out = mojom::WorkspaceReadiness::New();
+            out->prepared = readiness.prepared;
+            out->reason = std::move(readiness.reason);
+            for (ConfinementShape served : readiness.prepared_shapes) {
+              out->prepared_shapes.push_back(ToMojom(served));
+            }
+            out->deny_local_low = readiness.deny_local_low;
+            std::move(callback).Run(std::move(out));
+          },
+          std::move(callback)));
 }
 
 void NexusShellServiceImpl::CancelWorkspacePrepare(
@@ -689,6 +750,8 @@ void NexusShellServiceImpl::CancelWorkspacePrepare(
 void NexusShellServiceImpl::StartWorkspaceOp(
     bool prepare,
     const base::FilePath& root,
+    ConfinementShape shape,
+    bool deny_local_low,
     mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
     base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -725,8 +788,8 @@ void NexusShellServiceImpl::StartWorkspaceOp(
 
   base::OnceCallback<BridgePrepareOutcome()> work;
   if (prepare) {
-    work = base::BindOnce(&PrepareWorkspaceForBridge, root, settings, progress,
-                          cancelled);
+    work = base::BindOnce(&PrepareWorkspaceForBridge, root, settings, shape,
+                          deny_local_low, progress, cancelled);
   } else {
     work = base::BindOnce(&RevokeWorkspaceForBridge, root, settings, progress,
                           cancelled);
@@ -758,13 +821,14 @@ void NexusShellServiceImpl::StartWorkspaceOp(
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
       std::move(work),
       base::BindOnce(&NexusShellServiceImpl::OnWorkspaceOpDone,
-                     weak_factory_.GetWeakPtr(), prepare, root, cancel_flag,
-                     std::move(op_observer), std::move(done)));
+                     weak_factory_.GetWeakPtr(), prepare, root, shape,
+                     cancel_flag, std::move(op_observer), std::move(done)));
 }
 
 void NexusShellServiceImpl::OnWorkspaceOpDone(
     bool prepare,
     const base::FilePath& root,
+    ConfinementShape shape,
     std::shared_ptr<std::atomic<bool>> cancel_flag,
     std::shared_ptr<WorkspaceOpObserver> observer,
     base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done,
@@ -783,8 +847,8 @@ void NexusShellServiceImpl::OnWorkspaceOpDone(
         base::BindOnce(&UndoCancelledPrepareForBridge, root,
                        workspace_settings_, std::move(outcome)),
         base::BindOnce(&NexusShellServiceImpl::OnWorkspaceOpDone,
-                       weak_factory_.GetWeakPtr(), prepare, root, cancel_flag,
-                       std::move(observer), std::move(done)));
+                       weak_factory_.GetWeakPtr(), prepare, root, shape,
+                       cancel_flag, std::move(observer), std::move(done)));
     return;
   }
 
@@ -798,7 +862,7 @@ void NexusShellServiceImpl::OnWorkspaceOpDone(
       }
     }
     if (prepare && outcome.ready) {
-      prepared_workspaces_.insert(key);
+      prepared_workspaces_[key] = ShapesServedAfterPrepare(shape);
     } else {
       prepared_workspaces_.erase(key);
     }
@@ -868,15 +932,36 @@ bool NexusShellServiceImpl::ApplyConfinement(
     return false;
   }
 
+  const ConfinementShape shape = FromMojom(policy.shape);
   const base::FilePath::StringType key = FoldGrantPath(policy.workspace_root);
-  if (prepared_workspaces_.find(key) == prepared_workspaces_.end()) {
-    if (!IsWorkspacePreparedForBridge(policy.workspace_root)) {
-      *error_code = "WORKSPACE_NOT_PREPARED";
-      *error_message = "the workspace is not prepared for a confined command";
+  auto known = prepared_workspaces_.find(key);
+  // Security: the fence holds only while its entries lead the root's list,
+  // which another tool or another service may change at any time, so a
+  // fenced call reads the root again rather than trusting what was seen.
+  if (shape == ConfinementShape::kFence ||
+      known == prepared_workspaces_.end() ||
+      !std::ranges::contains(known->second, shape)) {
+    ConfinedWorkspaceSettings root_only = workspace_settings_;
+    root_only.local_low_dir.clear();
+    WorkspaceReadiness readiness =
+        ReadinessForBridge(policy.workspace_root, shape, root_only);
+    if (!readiness.prepared) {
+      // Fails closed; the runtime prepares the root for this shape and calls
+      // again (F-44).
+      if (readiness.reason == "workspace-shape-mismatch") {
+        *error_code = "WORKSPACE_SHAPE_MISMATCH";
+        *error_message =
+            std::string("the workspace is prepared for another shape than ") +
+            ConfinementShapeId(shape);
+      } else {
+        *error_code = "WORKSPACE_NOT_PREPARED";
+        *error_message =
+            "the workspace is not prepared for a confined command";
+      }
       return false;
     }
     if (!key.empty()) {
-      prepared_workspaces_.insert(key);
+      prepared_workspaces_[key] = std::move(readiness.prepared_shapes);
     }
   }
 
@@ -887,7 +972,8 @@ bool NexusShellServiceImpl::ApplyConfinement(
   }
 
   base::expected<ConfinedLaunch, std::string> launch = PrepareConfinedLaunch(
-      ConfinementLevel::kWorkspaceWrite, policy.workspace_root, temp->path());
+      ConfinementLevel::kWorkspaceWrite, policy.workspace_root, temp->path(),
+      shape);
   if (!launch.has_value()) {
     *error_code = "CONFINEMENT_UNAVAILABLE";
     *error_message = launch.error();
@@ -1336,6 +1422,12 @@ void NexusShellServiceImpl::SetPtyChildFactoryForTesting(
   pty_child_factory_ = std::move(factory);
 }
 #endif
+
+void NexusShellServiceImpl::SetLocalLowDirForTesting(
+    const base::FilePath& dir) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  workspace_settings_.local_low_dir = dir;
+}
 
 void NexusShellServiceImpl::SetWorkspaceOpGateForTesting(
     WorkspaceOpGate gate) {

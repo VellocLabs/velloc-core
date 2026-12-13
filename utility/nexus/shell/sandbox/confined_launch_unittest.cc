@@ -39,7 +39,7 @@ TEST(ConfinementBackendTest, TheReadOnlyLevelIsNotAvailable) {
   ASSERT_TRUE(tmp.CreateUniqueTempDir());
   const base::expected<ConfinedLaunch, std::string> launch =
       PrepareConfinedLaunch(ConfinementLevel::kReadOnly, tmp.GetPath(),
-                            base::FilePath());
+                            base::FilePath(), kDefaultConfinementShape);
   ASSERT_FALSE(launch.has_value());
   EXPECT_FALSE(launch.error().empty());
 }
@@ -50,7 +50,7 @@ TEST(ConfinementBackendTest, WorkspaceWriteIsPreparedWhereThereIsABackend) {
   const base::FilePath temp_dir = tmp.GetPath().AppendASCII("temp");
   const base::expected<ConfinedLaunch, std::string> launch =
       PrepareConfinedLaunch(ConfinementLevel::kWorkspaceWrite, tmp.GetPath(),
-                            temp_dir);
+                            temp_dir, ConfinementShape::kRelaxed);
   ASSERT_EQ(launch.has_value(), DescribeConfinementBackend().available);
   if (launch.has_value()) {
     EXPECT_EQ(launch->level, ConfinementLevel::kWorkspaceWrite);

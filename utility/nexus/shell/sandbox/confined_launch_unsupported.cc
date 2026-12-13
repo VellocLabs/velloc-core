@@ -13,7 +13,8 @@ bool CanLaunchConfined(const ConfinedLaunch& launch) {
 base::expected<ConfinedLaunch, std::string> PrepareConfinedLaunch(
     ConfinementLevel level,
     const base::FilePath& workspace_root,
-    const base::FilePath& temp_dir) {
+    const base::FilePath& temp_dir,
+    ConfinementShape shape) {
   return base::unexpected("no confinement backend on this platform");
 }
 

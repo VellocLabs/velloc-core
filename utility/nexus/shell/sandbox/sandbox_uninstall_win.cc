@@ -109,6 +109,11 @@ SandboxUninstallResult RemoveSandboxPreparation(
   }
 
   result.temp = RemoveAbandonedSessionTempDirs(settings.temp_root);
+  result.local_low_cleared =
+      ClearLocalLowDeny(settings, std::min(Remaining(deadline), kRecordLockWait));
+  if (!result.local_low_cleared) {
+    LOG(ERROR) << "Uninstall could not take the fence entry off LocalLow.";
+  }
 
   const bool roots_left = result.record_unreadable || result.failed > 0 ||
                           result.timed_out;

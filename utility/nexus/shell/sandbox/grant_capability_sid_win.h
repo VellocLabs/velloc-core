@@ -33,6 +33,12 @@ std::optional<base::win::Sid> TempCapabilitySid(const base::FilePath& temp_dir);
 // True when `sid` has the shape either function above produces.
 bool IsWriteCapabilitySid(PSID sid);
 
+// The fence marker: one fixed SID on the restricting list of every fenced
+// token, and the trustee of the deny entry that follows a root's own allow
+// entry (F-44). It is not a write capability.
+// Security: like a capability SID it is not a secret; it only ever denies.
+const base::win::Sid& FenceMarkerSid();
+
 }  // namespace nexus
 
 #endif  // CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_GRANT_CAPABILITY_SID_WIN_H_

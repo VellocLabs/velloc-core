@@ -4,12 +4,17 @@
 
 #include "custom_browser/browser/nexus/api/confinement/nexus_confinement_bridge_adapter.h"
 
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
+#include "custom_browser/browser/nexus/api/shell/confinement_policy_input.h"
 #include "custom_browser/browser/nexus/tools/process_tool/nexus_shell_service_launcher.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -24,6 +29,7 @@ using List = base::ListValue;
 constexpr char kShellUnavailableCode[] = "SHELL_UNAVAILABLE";
 constexpr char kShellUnavailableMessage[] =
     "shell APIs require an attached browser profile";
+constexpr char kDenyLocalLowOption[] = "deny-local-low";
 
 const char* LevelName(mojom::ConfinementLevel level) {
   switch (level) {
@@ -35,6 +41,39 @@ const char* LevelName(mojom::ConfinementLevel level) {
       return "none";
   }
   return "none";
+}
+
+List StringList(const std::vector<std::string>& items) {
+  List list;
+  for (const std::string& item : items) {
+    list.Append(item);
+  }
+  return list;
+}
+
+Dict StringListMap(const base::flat_map<std::string, std::vector<std::string>>&
+                       items) {
+  Dict dict;
+  for (const auto& [key, values] : items) {
+    dict.Set(key, StringList(values));
+  }
+  return dict;
+}
+
+// The shape a call names, or "fence" when it names none. False: the id is
+// not one the host knows; the call is refused, never run with another shape.
+bool ReadShape(const std::optional<std::string>& id,
+               mojom::ConfinementShape* shape) {
+  if (!id) {
+    *shape = mojom::ConfinementShape::kFence;
+    return true;
+  }
+  std::optional<mojom::ConfinementShape> read = ConfinementShapeFromId(*id);
+  if (!read) {
+    return false;
+  }
+  *shape = *read;
+  return true;
 }
 
 Dict PrepareResultToDict(const mojom::WorkspacePrepareResult& result) {
@@ -139,26 +178,16 @@ void NexusConfinementBridgeAdapter::HandleBackendOnUI(
         confines.Set("network", backend->confines->network);
         dict.Set("confines", std::move(confines));
         dict.Set("preparation", backend->preparation);
-        List gaps;
-        for (const std::string& gap : backend->gaps) {
-          gaps.Append(gap);
-        }
-        dict.Set("gaps", std::move(gaps));
-        List signatures;
-        for (const std::string& text : backend->denial_signatures) {
-          signatures.Append(text);
-        }
-        dict.Set("denialSignatures", std::move(signatures));
-        List notes;
-        for (const std::string& note : backend->model_notes) {
-          notes.Append(note);
-        }
-        dict.Set("modelNotes", std::move(notes));
-        List temp_variables;
-        for (const std::string& name : backend->temp_variables) {
-          temp_variables.Append(name);
-        }
-        dict.Set("tempVariables", std::move(temp_variables));
+        dict.Set("gaps", StringList(backend->gaps));
+        dict.Set("denialSignatures", StringList(backend->denial_signatures));
+        dict.Set("modelNotes", StringList(backend->model_notes));
+        dict.Set("tempVariables", StringList(backend->temp_variables));
+        dict.Set("shapes", StringList(backend->shapes));
+        dict.Set("defaultShape", backend->default_shape);
+        dict.Set("options", StringList(backend->options));
+        dict.Set("gapsByShape", StringListMap(backend->gaps_by_shape));
+        dict.Set("modelNotesByShape",
+                 StringListMap(backend->model_notes_by_shape));
         std::move(done).Success(std::move(dict));
       },
       std::move(done)));
@@ -170,7 +199,26 @@ void NexusConfinementBridgeAdapter::HandlePrepareOnUI(
     ::nexus::BridgeResponseCallback done) {
   // The id must be copied before `done` moves: `id()` refers into it.
   const std::string request_id = done.id();
-  StartWorkspaceOp(/*prepare=*/true, input.root, request_id, std::move(done));
+  mojom::ConfinementShape shape;
+  if (!ReadShape(input.shape, &shape)) {
+    std::move(done).InvalidArgs("shape must be fence, relaxed or strict");
+    return;
+  }
+  bool deny_local_low = false;
+  for (const std::string& option : input.options.value_or(
+           std::vector<std::string>())) {
+    if (option != kDenyLocalLowOption) {
+      std::move(done).InvalidArgs("options holds an unknown option id");
+      return;
+    }
+    deny_local_low = true;
+  }
+  if (deny_local_low && shape != mojom::ConfinementShape::kFence) {
+    std::move(done).InvalidArgs("deny-local-low applies to the fence shape only");
+    return;
+  }
+  StartWorkspaceOp(/*prepare=*/true, input.root, shape, deny_local_low,
+                   request_id, std::move(done));
 }
 
 void NexusConfinementBridgeAdapter::HandleRevokeOnUI(
@@ -178,7 +226,9 @@ void NexusConfinementBridgeAdapter::HandleRevokeOnUI(
     std::vector<blink::MessagePortDescriptor> /*ports*/,
     ::nexus::BridgeResponseCallback done) {
   const std::string request_id = done.id();
-  StartWorkspaceOp(/*prepare=*/false, input.root, request_id, std::move(done));
+  StartWorkspaceOp(/*prepare=*/false, input.root,
+                   mojom::ConfinementShape::kFence, /*deny_local_low=*/false,
+                   request_id, std::move(done));
 }
 
 void NexusConfinementBridgeAdapter::HandleReadinessOnUI(
@@ -190,19 +240,42 @@ void NexusConfinementBridgeAdapter::HandleReadinessOnUI(
     std::move(done).InvalidArgs("root must be a non-empty absolute path");
     return;
   }
+  mojom::ConfinementShape shape;
+  if (!ReadShape(input.shape, &shape)) {
+    std::move(done).InvalidArgs("shape must be fence, relaxed or strict");
+    return;
+  }
   mojom::NexusShellService* service = ShellService();
   if (!service) {
     std::move(done).Error(kShellUnavailableCode, kShellUnavailableMessage);
     return;
   }
   service->IsWorkspacePrepared(
-      root, base::BindOnce(
-                [](::nexus::BridgeResponseCallback done, bool prepared) {
-                  Dict dict;
-                  dict.Set("prepared", prepared);
-                  std::move(done).Success(std::move(dict));
-                },
-                std::move(done)));
+      root, shape,
+      base::BindOnce(
+          [](::nexus::BridgeResponseCallback done,
+             mojom::WorkspaceReadinessPtr readiness) {
+            if (!readiness) {
+              std::move(done).Error("CONFINEMENT_ERROR",
+                                    "the host answered no readiness");
+              return;
+            }
+            Dict dict;
+            dict.Set("prepared", readiness->prepared);
+            dict.Set("reason", readiness->reason);
+            List shapes;
+            for (mojom::ConfinementShape served : readiness->prepared_shapes) {
+              shapes.Append(ConfinementShapeWireId(served));
+            }
+            dict.Set("preparedShapes", std::move(shapes));
+            List options;
+            if (readiness->deny_local_low) {
+              options.Append(kDenyLocalLowOption);
+            }
+            dict.Set("options", std::move(options));
+            std::move(done).Success(std::move(dict));
+          },
+          std::move(done)));
 }
 
 void NexusConfinementBridgeAdapter::HandleCancelPrepareOnUI(
@@ -233,6 +306,8 @@ void NexusConfinementBridgeAdapter::HandleCancelPrepareOnUI(
 void NexusConfinementBridgeAdapter::StartWorkspaceOp(
     bool prepare,
     const std::string& root_text,
+    mojom::ConfinementShape shape,
+    bool deny_local_low,
     const std::string& request_id,
     ::nexus::BridgeResponseCallback done) {
   const base::FilePath root = base::FilePath::FromUTF8Unsafe(root_text);
@@ -253,7 +328,8 @@ void NexusConfinementBridgeAdapter::StartWorkspaceOp(
 
   auto on_done = base::BindOnce(
       [](base::WeakPtr<NexusConfinementBridgeAdapter> self,
-         std::string request_id, ::nexus::BridgeResponseCallback done,
+         std::string request_id, std::optional<mojom::ConfinementShape> shape,
+         ::nexus::BridgeResponseCallback done,
          mojom::WorkspacePrepareResultPtr result) {
         if (!self) {
           std::move(done).Error(
@@ -267,12 +343,19 @@ void NexusConfinementBridgeAdapter::StartWorkspaceOp(
                                 "the host answered no workspace result");
           return;
         }
-        std::move(done).Success(PrepareResultToDict(*result));
+        Dict dict = PrepareResultToDict(*result);
+        if (shape) {
+          dict.Set("shape", ConfinementShapeWireId(*shape));
+        }
+        std::move(done).Success(std::move(dict));
       },
-      weak_factory_.GetWeakPtr(), request_id, std::move(done));
+      weak_factory_.GetWeakPtr(), request_id,
+      prepare ? std::optional<mojom::ConfinementShape>(shape) : std::nullopt,
+      std::move(done));
 
   if (prepare) {
-    service->PrepareWorkspace(root, std::move(observer), std::move(on_done));
+    service->PrepareWorkspace(root, shape, deny_local_low, std::move(observer),
+                              std::move(on_done));
   } else {
     service->RevokeWorkspace(root, std::move(observer), std::move(on_done));
   }

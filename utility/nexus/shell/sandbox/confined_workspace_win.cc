@@ -4,7 +4,9 @@
 
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace_win.h"
 
+#include <algorithm>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -83,6 +85,13 @@ WorkspacePrepareStatus StatusFor(GrantStatus status) {
     default:
       return WorkspacePrepareStatus::kFailed;
   }
+}
+
+// Relaxed and strict share one layout: the strict token passes the
+// capability's entry, the relaxed one needs only the label.
+GrantShape LayoutFor(ConfinementShape shape) {
+  return shape == ConfinementShape::kFence ? GrantShape::kFence
+                                           : GrantShape::kPlain;
 }
 
 GrantEnvironment EnvironmentFor(const ConfinedWorkspaceSettings& settings) {
@@ -200,11 +209,35 @@ WorkspacePrepareResult PrepareWorkspace(
     if (!record.Add(*root, &recorded)) {
       return Refusal("record-unavailable", *root);
     }
+    // The LocalLow toggle follows a fenced prepare, both ways. It goes
+    // first, so a failure or a cancel leaves the root as it was.
+    if (options.shape == ConfinementShape::kFence &&
+        !settings.local_low_dir.empty() &&
+        (options.deny_local_low ||
+         HasFenceMarkerDeny(settings.local_low_dir))) {
+      GrantOptions local_low = environment.MakeOptions({});
+      local_low.cancelled = options.cancelled;
+      const GrantOutcome denied = SetFenceMarkerDeny(
+          settings.local_low_dir, options.deny_local_low, local_low);
+      if (!denied.ok() && denied.status != GrantStatus::kPartiallyApplied) {
+        WorkspacePrepareResult result = Refusal(
+            denied.status == GrantStatus::kCancelled ? "cancelled"
+                                                     : "local-low-deny-failed",
+            *root);
+        if (denied.status == GrantStatus::kCancelled) {
+          result.status = WorkspacePrepareStatus::kCancelled;
+        }
+        result.system_error = denied.win32_error;
+        return result;
+      }
+    }
   }
   ProgressCount count;
-  GrantOptions grant_options = OptionsFor(environment, options, &count);
+  GrantEnvironment shaped = environment;
+  shaped.shape = LayoutFor(options.shape);
+  GrantOptions grant_options = OptionsFor(shaped, options, &count);
   WorkspaceGrant grant =
-      GrantWorkspaceWrite(workspace, environment, grant_options.progress,
+      GrantWorkspaceWrite(workspace, shaped, grant_options.progress,
                           grant_options.cancelled);
   const bool touched =
       grant.outcome.wrote ||
@@ -317,20 +350,47 @@ WorkspacePrepareResult RevokeRecordedRoot(
   return ToResult(std::move(outcome), *resolved, std::nullopt, false);
 }
 
-bool IsWorkspacePrepared(const base::FilePath& workspace) {
+WorkspaceReadiness ReadWorkspaceReadiness(
+    const base::FilePath& workspace,
+    ConfinementShape shape,
+    const ConfinedWorkspaceSettings& settings) {
   base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::MAY_BLOCK);
+  WorkspaceReadiness readiness;
+  readiness.reason = "not-prepared";
+  readiness.deny_local_low = !settings.local_low_dir.empty() &&
+                             HasFenceMarkerDeny(settings.local_low_dir);
   DWORD error = ERROR_SUCCESS;
   const std::optional<base::FilePath> root =
       ResolveGrantDirectory(workspace, &error);
-  if (!root) {
-    return false;
+  const std::optional<base::win::Sid> sid =
+      root ? WorkspaceCapabilitySid(*root) : std::nullopt;
+  const std::optional<GrantPresence> presence =
+      sid ? ReadGrantPresence(*root, *sid) : std::nullopt;
+  if (!presence || !presence->complete()) {
+    return readiness;
   }
-  const std::optional<base::win::Sid> sid = WorkspaceCapabilitySid(*root);
-  if (!sid) {
-    return false;
+  if (presence->CompleteFor(GrantShape::kFence)) {
+    readiness.prepared_shapes = {ConfinementShape::kFence};
+  } else if (presence->CompleteFor(GrantShape::kPlain)) {
+    readiness.prepared_shapes = {ConfinementShape::kRelaxed,
+                                 ConfinementShape::kStrict};
   }
-  const std::optional<GrantPresence> presence = ReadGrantPresence(*root, *sid);
-  return presence && presence->complete();
+  readiness.prepared = std::ranges::contains(readiness.prepared_shapes, shape);
+  if (readiness.prepared) {
+    readiness.reason.clear();
+  } else if (presence->fence_deny && readiness.prepared_shapes.empty()) {
+    // The fence entries are there, out of place.
+    readiness.reason = "acl-reordered";
+  } else if (!readiness.prepared_shapes.empty()) {
+    readiness.reason = "workspace-shape-mismatch";
+  }
+  return readiness;
+}
+
+bool IsWorkspacePrepared(const base::FilePath& workspace,
+                         ConfinementShape shape) {
+  return ReadWorkspaceReadiness(workspace, shape, ConfinedWorkspaceSettings())
+      .prepared;
 }
 
 WorkspacePrepareResult PrepareSessionTempRoot(
@@ -343,6 +403,8 @@ WorkspacePrepareResult PrepareSessionTempRoot(
     invalid.win32_error = ERROR_INVALID_SID;
     return ToResult(std::move(invalid), dir, sid, false);
   }
+  // Always the fence layout: its own entry comes first, so a strict token
+  // passes it too, and the label admits a relaxed one.
   const GrantEnvironment environment = EnvironmentFor(settings);
   return ToResult(GrantWriteCapability(dir, *sid, environment.MakeOptions({})),
                   dir, sid, /*keep_write_root=*/true);
@@ -360,6 +422,20 @@ WorkspacePrepareResult RevokeSessionTempRoot(
   return ToResult(
       RevokeWriteCapability(dir, *sid, environment.MakeOptions({})), dir,
       std::nullopt, false);
+}
+
+bool ClearLocalLowDeny(const ConfinedWorkspaceSettings& settings,
+                       base::TimeDelta lock_timeout) {
+  base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::MAY_BLOCK);
+  if (settings.local_low_dir.empty() ||
+      !HasFenceMarkerDeny(settings.local_low_dir)) {
+    return true;
+  }
+  GrantOptions options = EnvironmentFor(settings).MakeOptions({});
+  options.lock_timeout = lock_timeout;
+  const GrantOutcome cleared =
+      SetFenceMarkerDeny(settings.local_low_dir, /*present=*/false, options);
+  return cleared.ok() && !HasFenceMarkerDeny(settings.local_low_dir);
 }
 
 }  // namespace nexus

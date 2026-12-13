@@ -75,8 +75,11 @@ class NexusConfinementBridgeAdapter
       std::vector<blink::MessagePortDescriptor> ports,
       ::nexus::BridgeResponseCallback done) override;
 
+  // `shape` and `deny_local_low` matter to a prepare only.
   void StartWorkspaceOp(bool prepare,
                         const std::string& root,
+                        mojom::ConfinementShape shape,
+                        bool deny_local_low,
                         const std::string& request_id,
                         ::nexus::BridgeResponseCallback done);
   void PushWorkspaceProgressEvent(const std::string& request_id,

@@ -56,6 +56,11 @@ std::optional<base::test::FilePathReparsePoint> CreateJunction(
     const base::FilePath& link,
     const base::FilePath& target);
 
+// Rewrites the access list of `path` alone in the order the security tab of
+// Explorer restores: explicit denies, explicit allows, then the inherited
+// entries, each group in its stored order. False when the write fails.
+[[nodiscard]] bool ReorderDaclCanonically(const base::FilePath& path);
+
 // The access list every test workspace starts with: inheritable full control
 // for the user and for SYSTEM, nothing inherited from the scratch parent.
 std::wstring TestWorkspaceDacl();

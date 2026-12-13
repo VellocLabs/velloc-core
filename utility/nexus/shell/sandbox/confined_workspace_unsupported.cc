@@ -30,7 +30,15 @@ WorkspacePrepareResult RevokeWorkspace(const base::FilePath&,
   return Unavailable();
 }
 
-bool IsWorkspacePrepared(const base::FilePath&) {
+WorkspaceReadiness ReadWorkspaceReadiness(const base::FilePath&,
+                                          ConfinementShape,
+                                          const ConfinedWorkspaceSettings&) {
+  WorkspaceReadiness readiness;
+  readiness.reason = "not-prepared";
+  return readiness;
+}
+
+bool IsWorkspacePrepared(const base::FilePath&, ConfinementShape) {
   return false;
 }
 

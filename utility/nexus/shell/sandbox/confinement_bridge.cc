@@ -5,6 +5,7 @@
 #include "custom_browser/utility/nexus/shell/sandbox/confinement_bridge.h"
 
 #include <cstdint>
+#include <string>
 #include <utility>
 
 #include "base/logging.h"
@@ -79,8 +80,28 @@ BridgeConfinementBackend DescribeBridgeBackend() {
   backend.confines_writes = true;
   backend.preparation = "persistent";
   // (F-44)
-  backend.gaps = {"other-prepared-workspaces", "shared-low-trust-folders",
-                  "hard-links"};
+  backend.shapes = {ConfinementShapeId(ConfinementShape::kFence),
+                    ConfinementShapeId(ConfinementShape::kRelaxed),
+                    ConfinementShapeId(ConfinementShape::kStrict)};
+  backend.default_shape = ConfinementShapeId(kDefaultConfinementShape);
+  backend.options = {"deny-local-low"};
+  backend.gaps_by_shape = {
+      {"fence",
+       {"shared-low-trust-folders", "hard-links",
+        "edited-permissions-close-workspace"}},
+      {"relaxed",
+       {"other-prepared-workspaces", "shared-low-trust-folders",
+        "hard-links"}},
+      {"strict", {"hard-links"}},
+  };
+  backend.model_notes_by_shape = {
+      {"fence", {}},
+      {"relaxed", {}},
+      {"strict",
+       {"piped-child-processes-fail", "no-system-management-queries"}},
+  };
+  backend.gaps = backend.gaps_by_shape[backend.default_shape];
+  backend.model_notes = backend.model_notes_by_shape[backend.default_shape];
   backend.denial_signatures = {
       "Access is denied",
       "Access to the path … is denied",
@@ -104,11 +125,15 @@ BridgeConfinementBackend DescribeBridgeBackend() {
 BridgePrepareOutcome PrepareWorkspaceForBridge(
     const base::FilePath& workspace,
     const ConfinedWorkspaceSettings& settings,
+    ConfinementShape shape,
+    bool deny_local_low,
     const base::RepeatingCallback<void(uint64_t, uint64_t)>& progress,
     const base::RepeatingCallback<bool()>& cancelled) {
   WorkspacePrepareOptions options;
   options.progress = progress;
   options.cancelled = cancelled;
+  options.shape = shape;
+  options.deny_local_low = deny_local_low;
   return ToBridgeOutcome(PrepareWorkspace(workspace, settings, options));
 }
 
@@ -141,8 +166,17 @@ BridgePrepareOutcome UndoCancelledPrepareForBridge(
   return prepared;
 }
 
-bool IsWorkspacePreparedForBridge(const base::FilePath& workspace) {
-  return IsWorkspacePrepared(workspace);
+WorkspaceReadiness ReadinessForBridge(
+    const base::FilePath& workspace,
+    ConfinementShape shape,
+    const ConfinedWorkspaceSettings& settings) {
+  WorkspaceReadiness readiness =
+      ReadWorkspaceReadiness(workspace, shape, settings);
+  // The next prepare repairs it; until then confined writes there fail.
+  if (readiness.reason == "acl-reordered") {
+    LOG(WARNING) << "A prepared workspace's permissions were reordered.";
+  }
+  return readiness;
 }
 
 }  // namespace nexus

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <map>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -37,10 +38,20 @@ struct BridgeConfinementBackend {
   bool confines_network = false;
   // "persistent" or "instant".
   std::string preparation;
+  // The default shape's; per shape in `gaps_by_shape`.
   std::vector<std::string> gaps;
   std::vector<std::string> denial_signatures;
+  // The default shape's; per shape in `model_notes_by_shape`.
   std::vector<std::string> model_notes;
   std::vector<std::string> temp_variables;
+  // Shape ids a call or a prepare may name, and the one used when none is
+  // named. Empty on a backend that has none to choose from.
+  std::vector<std::string> shapes;
+  std::string default_shape;
+  // Option ids a prepare may name.
+  std::vector<std::string> options;
+  std::map<std::string, std::vector<std::string>> gaps_by_shape;
+  std::map<std::string, std::vector<std::string>> model_notes_by_shape;
 };
 
 // Contract: answers on every platform. A platform with no backend reports
@@ -66,9 +77,12 @@ struct BridgePrepareOutcome {
 // Contract: both run the backend's whole operation and block for its
 // duration; call them only from a sequence that may block. `progress` is
 // called as objects are done, `cancelled` is asked between objects.
+// `shape` and `deny_local_low` as in `WorkspacePrepareOptions`.
 BridgePrepareOutcome PrepareWorkspaceForBridge(
     const base::FilePath& workspace,
     const ConfinedWorkspaceSettings& settings,
+    ConfinementShape shape,
+    bool deny_local_low,
     const base::RepeatingCallback<void(uint64_t, uint64_t)>& progress,
     const base::RepeatingCallback<bool()>& cancelled);
 
@@ -88,8 +102,11 @@ BridgePrepareOutcome UndoCancelledPrepareForBridge(
     const ConfinedWorkspaceSettings& settings,
     BridgePrepareOutcome prepared);
 
-// Contract: blocks; reads only.
-bool IsWorkspacePreparedForBridge(const base::FilePath& workspace);
+// Contract: blocks; reads only. A workspace that was prepared and has since
+// been edited by another tool is logged.
+WorkspaceReadiness ReadinessForBridge(const base::FilePath& workspace,
+                                      ConfinementShape shape,
+                                      const ConfinedWorkspaceSettings& settings);
 
 }  // namespace nexus
 

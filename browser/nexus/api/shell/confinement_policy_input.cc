@@ -14,6 +14,7 @@ namespace {
 constexpr char kLevelKey[] = "level";
 constexpr char kRootKey[] = "workspace_root";
 constexpr char kSessionKey[] = "session_id";
+constexpr char kShapeKey[] = "shape";
 // Longer than any id the guest mints; the service keeps a record per id.
 constexpr size_t kMaxSessionIdBytes = 256;
 
@@ -38,10 +39,37 @@ ConfinementPolicyInput Refuse(std::string error) {
 
 }  // namespace
 
+std::optional<mojom::ConfinementShape> ConfinementShapeFromId(
+    std::string_view id) {
+  if (id == "fence") {
+    return mojom::ConfinementShape::kFence;
+  }
+  if (id == "relaxed") {
+    return mojom::ConfinementShape::kRelaxed;
+  }
+  if (id == "strict") {
+    return mojom::ConfinementShape::kStrict;
+  }
+  return std::nullopt;
+}
+
+const char* ConfinementShapeWireId(mojom::ConfinementShape shape) {
+  switch (shape) {
+    case mojom::ConfinementShape::kFence:
+      return "fence";
+    case mojom::ConfinementShape::kRelaxed:
+      return "relaxed";
+    case mojom::ConfinementShape::kStrict:
+      return "strict";
+  }
+  return "fence";
+}
+
 ConfinementPolicyInput ReadConfinementPolicyInput(
     const base::DictValue& input) {
   for (const auto [key, value] : input) {
-    if (key != kLevelKey && key != kRootKey && key != kSessionKey) {
+    if (key != kLevelKey && key != kRootKey && key != kSessionKey &&
+        key != kShapeKey) {
       return Refuse(base::StrCat({"confinement has no field '", key, "'"}));
     }
     if (!value.is_string()) {
@@ -75,10 +103,20 @@ ConfinementPolicyInput ReadConfinementPolicyInput(
         "confinement.session_id must be a non-empty string of at most 256 "
         "bytes");
   }
+  std::optional<mojom::ConfinementShape> shape =
+      mojom::ConfinementShape::kFence;
+  if (const std::string* shape_id = input.FindString(kShapeKey)) {
+    shape = ConfinementShapeFromId(*shape_id);
+    if (!shape) {
+      // Never downgraded to another shape (F-44).
+      return Refuse("confinement.shape must be fence, relaxed or strict");
+    }
+  }
   out.policy = mojom::ConfinementPolicy::New();
   out.policy->level = *level;
   out.policy->workspace_root = root_path;
   out.policy->session_id = *session_id;
+  out.policy->shape = *shape;
   out.ok = true;
   return out;
 }

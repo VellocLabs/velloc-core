@@ -37,6 +37,12 @@ WorkspacePrepareResult UndoWorkspacePrepare(
     const ConfinedWorkspaceSettings& settings,
     base::TimeDelta lock_timeout);
 
+// Takes the fence marker's deny entry off `settings.local_low_dir` and the
+// objects below it, if it is there. True when none is left; an empty
+// `local_low_dir` has nothing to take. Waits at most `lock_timeout`.
+bool ClearLocalLowDeny(const ConfinedWorkspaceSettings& settings,
+                       base::TimeDelta lock_timeout);
+
 }  // namespace nexus
 
 #endif  // CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_CONFINED_WORKSPACE_WIN_H_

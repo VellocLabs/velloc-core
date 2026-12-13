@@ -23,7 +23,7 @@ struct GrantEnvironment {
   ~GrantEnvironment();
 
   // Lock files under the runtime data directory, the user's temp directory,
-  // the rules of `GrantRootRules::ForCurrentUser`.
+  // the rules of `GrantRootRules::ForCurrentUser`, the fence layout.
   static GrantEnvironment ForCurrentUser();
 
   GrantOptions MakeOptions(GrantProgressCallback progress) const;
@@ -33,6 +33,8 @@ struct GrantEnvironment {
   base::FilePath temp_root;
   GrantRootRules root_rules;
   base::TimeDelta lock_timeout = base::Minutes(10);
+  // The layout grants write; callers set it from the call's shape.
+  GrantShape shape = GrantShape::kFence;
 };
 
 struct WorkspaceGrant {

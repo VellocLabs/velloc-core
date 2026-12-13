@@ -86,6 +86,8 @@ const char* ShapeName(Shape shape) {
       return "strict-with-user";
     case Shape::kLowIntegrityOnly:
       return "low-integrity-only";
+    case Shape::kFence:
+      return "fence";
   }
   return "?";
 }
@@ -384,9 +386,10 @@ TEST_F(ConfinedLaunchTest, LowIntegrityAloneStillClosesUnlabelledDirectories) {
   EXPECT_FALSE(base::PathExists(dir.AppendASCII("created.txt")));
 }
 
-// The workspace-write level as the backend prepares it: writes land in
-// directories labelled Low and nowhere else. Known limit: every labelled
-// directory is writable, whichever workspace it was prepared for.
+// The workspace-write level as the backend prepares it for the relaxed
+// shape: writes land in directories labelled Low and nowhere else. Known
+// limit: every labelled directory is writable, whichever workspace it was
+// prepared for.
 TEST_F(ConfinedLaunchTest, PreparedWorkspaceWriteWritesLabelledDirectoriesOnly) {
   const base::FilePath workspace_dir = MakeDir("workspace");
   const base::FilePath second = MakeDir("second");
@@ -402,7 +405,8 @@ TEST_F(ConfinedLaunchTest, PreparedWorkspaceWriteWritesLabelledDirectoriesOnly) 
   ASSERT_TRUE(base::WriteFile(outside.AppendASCII("victim.txt"), "original"));
 
   base::expected<ConfinedLaunch, std::string> launch = PrepareConfinedLaunch(
-      ConfinementLevel::kWorkspaceWrite, workspace_dir, base::FilePath());
+      ConfinementLevel::kWorkspaceWrite, workspace_dir, base::FilePath(),
+      ConfinementShape::kRelaxed);
   ASSERT_TRUE(launch.has_value()) << launch.error();
   scoped_refptr<ConfinedToken> token = ConfinedTokenOf(*launch);
   ASSERT_TRUE(token);
@@ -470,7 +474,7 @@ TEST_F(ConfinedLaunchTest, OnlyTheStrictShapeKeepsAnotherGrantClosed) {
 }
 
 // Records, per token shape, whether PowerShell 7 can capture a native
-// command's output. It must under the shape workspace-write uses.
+// command's output. It must under both shapes workspace-write may use.
 TEST_F(ConfinedLaunchTest, RecordsPowerShell7NativeCapturePerShape) {
   const base::FilePath pwsh = FindProgram(L"pwsh.exe");
   if (pwsh.empty()) {
@@ -497,22 +501,22 @@ TEST_F(ConfinedLaunchTest, RecordsPowerShell7NativeCapturePerShape) {
     GTEST_SKIP() << "pwsh does not capture native output unconfined here";
   }
   const base::win::Sid workspace = base::win::Sid::GenerateRandomSid();
-  for (Shape shape :
-       {Shape::kStrict, Shape::kStrictWithUser, Shape::kLowIntegrityOnly}) {
+  for (Shape shape : {Shape::kStrict, Shape::kStrictWithUser,
+                      Shape::kLowIntegrityOnly, Shape::kFence}) {
     const ChildProcessOutcome outcome =
         run(MakeToken(ConfinementLevel::kWorkspaceWrite, &workspace, nullptr,
                       shape),
             /*confined=*/true);
     const bool captured = Contains(Out(outcome), "native-marker");
     Record("pwsh7-native-capture", shape, outcome, captured);
-    if (shape == Shape::kLowIntegrityOnly) {
+    if (shape == Shape::kLowIntegrityOnly || shape == Shape::kFence) {
       EXPECT_TRUE(captured) << Out(outcome);
     }
   }
 }
 
 // Records, per token shape, whether Git for Windows bash starts. Under the
-// shape workspace-write uses it does not, which is what the backend
+// shapes workspace-write uses it does not, which is what the backend
 // description reports; a bash that starts there fails this test.
 TEST_F(ConfinedLaunchTest, RecordsGitBashStartPerShape) {
   const base::FilePath bash = GitBash();
@@ -538,15 +542,15 @@ TEST_F(ConfinedLaunchTest, RecordsGitBashStartPerShape) {
     GTEST_SKIP() << "Git bash does not start unconfined here";
   }
   const base::win::Sid workspace = base::win::Sid::GenerateRandomSid();
-  for (Shape shape :
-       {Shape::kStrict, Shape::kStrictWithUser, Shape::kLowIntegrityOnly}) {
+  for (Shape shape : {Shape::kStrict, Shape::kStrictWithUser,
+                      Shape::kLowIntegrityOnly, Shape::kFence}) {
     const ChildProcessOutcome outcome =
         run(MakeToken(ConfinementLevel::kWorkspaceWrite, &workspace, nullptr,
                       shape),
             /*confined=*/true);
     const bool started = Contains(Out(outcome), "bash-marker");
     Record("git-bash-start", shape, outcome, started);
-    if (shape == Shape::kLowIntegrityOnly) {
+    if (shape == Shape::kLowIntegrityOnly || shape == Shape::kFence) {
       EXPECT_FALSE(started) << Out(outcome);
     }
   }
@@ -810,6 +814,23 @@ TEST_P(ConfinedPtyTest, PseudoconsoleChildRunsConfined) {
       << client_.stdout_text;
   EXPECT_EQ(client_.exited->code, 5);
   EXPECT_FALSE(client_.exited->killed);
+  EXPECT_FALSE(base::PathExists(dir.AppendASCII("created.txt")));
+}
+
+TEST_P(ConfinedPtyTest, PseudoconsoleChildRunsFenced) {
+  const base::FilePath dir = MakeDir("scratch");
+  const base::win::Sid workspace = base::win::Sid::GenerateRandomSid();
+  ChildProcessRequest request =
+      CmdRequest(dir, L"echo x> created.txt& echo fenced-pty-marker& exit 6");
+  request.confinement = Confine(MakeToken(ConfinementLevel::kWorkspaceWrite,
+                                          &workspace, nullptr, Shape::kFence));
+  SpawnPty(std::move(request), table_);
+  ASSERT_TRUE(WaitForExit()) << client_.stdout_text;
+  EXPECT_TRUE(client_.launched);
+  EXPECT_TRUE(Contains(client_.stdout_text, "fenced-pty-marker"))
+      << client_.stdout_text;
+  EXPECT_EQ(client_.exited->code, 6);
+  // Unprepared and unlabelled: closed.
   EXPECT_FALSE(base::PathExists(dir.AppendASCII("created.txt")));
 }
 

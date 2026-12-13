@@ -74,13 +74,20 @@ scoped_refptr<ConfinedToken> MakeToken(ConfinementLevel level,
                                        const base::win::Sid* workspace_sid,
                                        const base::win::Sid* temp_sid,
                                        Shape shape) {
-  ConfinedTokenShape::Result built =
-      shape == Shape::kLowIntegrityOnly
-          ? ConfinedTokenShape::Result(ConfinedTokenShape::LowIntegrityOnly())
-          : shape == Shape::kStrictWithUser
-                ? ConfinedTokenShape::StrictWithUser(level, workspace_sid,
-                                                     temp_sid)
-                : ConfinedTokenShape::Strict(level, workspace_sid, temp_sid);
+  ConfinedTokenShape::Result built = [&]() -> ConfinedTokenShape::Result {
+    switch (shape) {
+      case Shape::kLowIntegrityOnly:
+        return ConfinedTokenShape::LowIntegrityOnly();
+      case Shape::kStrictWithUser:
+        return ConfinedTokenShape::StrictWithUser(level, workspace_sid,
+                                                  temp_sid);
+      case Shape::kFence:
+        return ConfinedTokenShape::Fence(workspace_sid, temp_sid);
+      case Shape::kStrict:
+        break;
+    }
+    return ConfinedTokenShape::Strict(level, workspace_sid, temp_sid);
+  }();
   if (!built.has_value()) {
     ADD_FAILURE() << "token shape: " << built.error().ToString();
     return nullptr;

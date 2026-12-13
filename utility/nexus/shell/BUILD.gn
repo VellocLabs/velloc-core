@@ -236,6 +236,73 @@ source_set("services") {
   ]
 }
 
+# Preparing a workspace and a session's private temp directory for confined
+# writes (F-44). The interface and the temp directory rules are shared; the
+# backend is chosen by platform. Blocking file-system work; no Mojo.
+source_set("sandbox_grant") {
+  sources = [
+    "sandbox/confined_workspace.cc",
+    "sandbox/confined_workspace.h",
+    "sandbox/confined_workspace_backend.h",
+    "sandbox/grant_path_rules.cc",
+    "sandbox/grant_path_rules.h",
+    "sandbox/session_temp_dir.cc",
+    "sandbox/session_temp_dir.h",
+  ]
+  if (is_win) {
+    sources += [
+      "sandbox/acl_grant_win.cc",
+      "sandbox/acl_grant_win.h",
+      "sandbox/confined_workspace_win.cc",
+      "sandbox/confined_workspace_win.h",
+      "sandbox/grant_capability_sid_win.cc",
+      "sandbox/grant_capability_sid_win.h",
+      "sandbox/grant_path_lock_win.cc",
+      "sandbox/grant_path_lock_win.h",
+      "sandbox/grant_root_check_win.cc",
+      "sandbox/grant_root_check_win.h",
+      "sandbox/workspace_grant_win.cc",
+      "sandbox/workspace_grant_win.h",
+    ]
+  } else {
+    sources += [ "sandbox/confined_workspace_unsupported.cc" ]
+  }
+
+  public_deps = [ "//base" ]
+
+  deps = [
+    # GetNexusRuntimeDir() - where preparation keeps its lock files.
+    "//custom_browser/common",
+  ]
+  if (is_win) {
+    deps += [ "//crypto" ]
+  }
+}
+
+source_set("sandbox_grant_unit_tests") {
+  testonly = true
+
+  sources = []
+  if (is_win) {
+    sources += [
+      "sandbox/acl_grant_win_unittest.cc",
+      "sandbox/confined_workspace_win_unittest.cc",
+      "sandbox/grant_capability_sid_win_unittest.cc",
+      "sandbox/grant_test_util_win.cc",
+      "sandbox/grant_test_util_win.h",
+      "sandbox/session_temp_dir_unittest.cc",
+      "sandbox/workspace_grant_win_unittest.cc",
+    ]
+  }
+
+  deps = [
+    ":sandbox_grant",
+    "//base",
+    "//base/test:test_support",
+    "//testing/gtest",
+  ]
+}
+
 source_set("unit_tests") {
   testonly = true
 
@@ -292,6 +359,7 @@ source_set("unit_tests") {
 #   out/Debug/custom_browser_nexus_shell_unittests
 test("custom_browser_nexus_shell_unittests") {
   deps = [
+    ":sandbox_grant_unit_tests",
     ":unit_tests",
     "//mojo/core/test:run_all_unittests",
     "//testing/gtest",

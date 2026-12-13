@@ -91,7 +91,8 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
       const base::FilePath& root,
       mojo::PendingRemote<mojom::WorkspacePrepareObserver> observer,
       RevokeWorkspaceCallback callback) override;
-  void CancelWorkspacePrepare(const base::FilePath& root) override;
+  void CancelWorkspacePrepare(const base::FilePath& root,
+                              CancelWorkspacePrepareCallback callback) override;
 
 #if BUILDFLAG(IS_WIN)
   // Builds the pseudoconsole child `StreamSpawnPty` starts (F-31); the seam
@@ -108,9 +109,10 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
   void SetPtyChildFactoryForTesting(PtyChildFactory factory);
 #endif
 
-  // Runs on the worker at the start of one prepare / revoke operation; a
-  // test holds it to keep that operation in flight.
-  using WorkspaceOpGate = base::RepeatingCallback<void()>;
+  // Runs on the worker before and after the work of one prepare / revoke
+  // operation; a test holds it to keep that operation in flight.
+  enum class WorkspaceOpStage { kBeforeWork, kAfterWork };
+  using WorkspaceOpGate = base::RepeatingCallback<void(WorkspaceOpStage)>;
   void SetWorkspaceOpGateForTesting(WorkspaceOpGate gate);
 
  private:
@@ -338,7 +340,7 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
   std::map<base::FilePath::StringType,
            std::vector<std::shared_ptr<std::atomic<bool>>>>
       cancel_flags_;
-  // Runs on the worker before a workspace operation's own work.
+  // Runs on the worker around a workspace operation's own work.
   WorkspaceOpGate workspace_op_gate_;
 
 #if BUILDFLAG(IS_WIN)

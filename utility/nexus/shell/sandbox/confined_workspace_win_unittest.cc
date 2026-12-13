@@ -15,6 +15,7 @@
 #include "base/strings/string_util.h"
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_capability_sid_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/grant_path_lock_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_test_util_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/prepared_root_record_win.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -114,6 +115,33 @@ TEST_F(ConfinedWorkspaceTest, CancelStopsAndALaterPrepareStartsOver) {
       PrepareWorkspace(workspace_, settings_, {});
   EXPECT_TRUE(ready.ready());
   EXPECT_TRUE(ready.changed);
+}
+
+// The undo of a cancelled prepare that cannot revoke, here because another
+// editor holds the root, still leaves the root no longer prepared.
+TEST_F(ConfinedWorkspaceTest, UndoThatCannotRevokeStillUnmarksTheRoot) {
+  ASSERT_TRUE(PrepareWorkspace(workspace_, settings_, {}).ready());
+  DWORD error = ERROR_SUCCESS;
+  std::optional<GrantPathLock> held = GrantPathLock::Acquire(
+      settings_.state_dir.AppendASCII("locks"), workspace_, base::Seconds(5),
+      &error);
+  ASSERT_TRUE(held) << error;
+
+  const WorkspacePrepareResult undone =
+      UndoWorkspacePrepare(workspace_, settings_, base::TimeDelta());
+  EXPECT_FALSE(undone.ready());
+  EXPECT_EQ(undone.reason, "lock-unavailable");
+  EXPECT_FALSE(IsWorkspacePrepared(workspace_));
+
+  held.reset();
+  EXPECT_TRUE(RevokeWorkspace(workspace_, settings_, {}).ready());
+}
+
+TEST_F(ConfinedWorkspaceTest, UndoRevokesThePreparation) {
+  ASSERT_TRUE(PrepareWorkspace(workspace_, settings_, {}).ready());
+  EXPECT_TRUE(UndoWorkspacePrepare(workspace_, settings_, base::Seconds(5))
+                  .ready());
+  EXPECT_FALSE(IsWorkspacePrepared(workspace_));
 }
 
 TEST_F(ConfinedWorkspaceTest, RevokeUndoesThePreparation) {

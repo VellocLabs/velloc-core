@@ -5,6 +5,7 @@
 #ifndef CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_CONFINED_WORKSPACE_WIN_H_
 #define CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_CONFINED_WORKSPACE_WIN_H_
 
+#include "base/time/time.h"
 #include "base/win/sid.h"
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
 
@@ -24,6 +25,16 @@ WorkspacePrepareResult RevokeRecordedRoot(
     const base::FilePath& directory,
     const ConfinedWorkspaceSettings& settings,
     const WorkspacePrepareOptions& options,
+    base::TimeDelta lock_timeout);
+
+// Undoes a prepare of `workspace` that wrote and was then cancelled: the
+// contract of `RevokeWorkspace`, waiting at most `lock_timeout` for another
+// editor, never asking to stop. When the revoke fails, the label comes off
+// the root alone, so the root no longer counts as prepared; the record keeps
+// it for uninstall.
+WorkspacePrepareResult UndoWorkspacePrepare(
+    const base::FilePath& workspace,
+    const ConfinedWorkspaceSettings& settings,
     base::TimeDelta lock_timeout);
 
 }  // namespace nexus

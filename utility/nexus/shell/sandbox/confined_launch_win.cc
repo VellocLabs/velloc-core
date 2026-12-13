@@ -20,7 +20,7 @@ namespace nexus {
 
 namespace {
 
-constexpr char kBackendId[] = "windows-restricted-token";
+constexpr char kBackendId[] = "windows-native";
 
 base::Process Fail(const char* step, DWORD* win32_error) {
   const DWORD code = ::GetLastError();

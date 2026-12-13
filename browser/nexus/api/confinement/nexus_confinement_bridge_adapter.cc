@@ -11,6 +11,7 @@
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "custom_browser/browser/nexus/tools/process_tool/nexus_shell_service_launcher.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 
 namespace nexus {
@@ -218,8 +219,15 @@ void NexusConfinementBridgeAdapter::HandleCancelPrepareOnUI(
     std::move(done).Error(kShellUnavailableCode, kShellUnavailableMessage);
     return;
   }
-  service->CancelWorkspacePrepare(root);
-  std::move(done).SuccessVoid();
+  // Answered once the host has applied the cancel. A prepare it came too late
+  // for has answered first: both answers travel on the one service pipe. A
+  // service that went away has nothing left running, so it answers too.
+  service->CancelWorkspacePrepare(
+      root, mojo::WrapCallbackWithDefaultInvokeIfNotRun(base::BindOnce(
+                [](::nexus::BridgeResponseCallback done) {
+                  std::move(done).SuccessVoid();
+                },
+                std::move(done))));
 }
 
 void NexusConfinementBridgeAdapter::StartWorkspaceOp(

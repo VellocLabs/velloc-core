@@ -78,6 +78,16 @@ BridgePrepareOutcome RevokeWorkspaceForBridge(
     const base::RepeatingCallback<void(uint64_t, uint64_t)>& progress,
     const base::RepeatingCallback<bool()>& cancelled);
 
+// Takes back a prepare that wrote and was then cancelled: revokes
+// `workspace` and answers `prepared` as cancelled (F-44 R39). A revoke that
+// fails is logged and leaves the root no longer counted as prepared; the
+// answer is cancelled all the same.
+// Contract: blocks for the revoke's duration; never asks to stop.
+BridgePrepareOutcome UndoCancelledPrepareForBridge(
+    const base::FilePath& workspace,
+    const ConfinedWorkspaceSettings& settings,
+    BridgePrepareOutcome prepared);
+
 // Contract: blocks; reads only.
 bool IsWorkspacePreparedForBridge(const base::FilePath& workspace);
 

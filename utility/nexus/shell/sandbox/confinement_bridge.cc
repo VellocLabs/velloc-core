@@ -4,18 +4,32 @@
 
 #include "custom_browser/utility/nexus/shell/sandbox/confinement_bridge.h"
 
+#include <cstdint>
 #include <utility>
 
+#include "base/logging.h"
 #include "build/build_config.h"
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include "base/time/time.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_workspace_win.h"
+#endif
 
 namespace nexus {
 
 namespace {
 
-// The neutral id of the only backend built so far. The backend's own
-// internal id is a diagnostic and does not cross the bridge.
-constexpr char kWindowsBackendId[] = "windows-native";
 constexpr char kNoBackendReason[] = "no-backend-for-platform";
+#if BUILDFLAG(IS_WIN)
+constexpr int64_t kCancelledSystemError = ERROR_CANCELLED;
+// How long the undo of a cancelled prepare waits for another editor of the
+// root; the root stays busy meanwhile.
+constexpr base::TimeDelta kUndoLockTimeout = base::Minutes(1);
+#else
+constexpr int64_t kCancelledSystemError = 0;
+#endif
 
 BridgePrepareOutcome ToBridgeOutcome(WorkspacePrepareResult result) {
   BridgePrepareOutcome outcome;
@@ -60,7 +74,7 @@ BridgeConfinementBackend DescribeBridgeBackend() {
   }
 
 #if BUILDFLAG(IS_WIN)
-  backend.id = kWindowsBackendId;
+  backend.id = info.id;
   backend.levels = {ConfinementLevel::kWorkspaceWrite};
   backend.confines_writes = true;
   backend.preparation = "persistent";
@@ -107,6 +121,24 @@ BridgePrepareOutcome RevokeWorkspaceForBridge(
   options.progress = progress;
   options.cancelled = cancelled;
   return ToBridgeOutcome(RevokeWorkspace(workspace, settings, options));
+}
+
+BridgePrepareOutcome UndoCancelledPrepareForBridge(
+    const base::FilePath& workspace,
+    const ConfinedWorkspaceSettings& settings,
+    BridgePrepareOutcome prepared) {
+#if BUILDFLAG(IS_WIN)
+  const WorkspacePrepareResult undone =
+      UndoWorkspacePrepare(workspace, settings, kUndoLockTimeout);
+  if (!undone.ready()) {
+    LOG(ERROR) << "Could not undo a cancelled workspace preparation: "
+               << undone.reason;
+  }
+#endif
+  prepared.ready = false;
+  prepared.reason = "cancelled";
+  prepared.system_error = kCancelledSystemError;
+  return prepared;
 }
 
 bool IsWorkspacePreparedForBridge(const base::FilePath& workspace) {

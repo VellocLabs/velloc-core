@@ -102,7 +102,8 @@ struct ConfinementBackendInfo {
   ConfinementBackendInfo& operator=(const ConfinementBackendInfo&);
   ~ConfinementBackendInfo();
 
-  // "windows-restricted-token", or "none" where there is no backend.
+  // "windows-native", or "none" where there is no backend. The bridge
+  // reports this id as it is (F-44 R5).
   std::string id;
   bool available = false;
   // Meaningful only when `available`.

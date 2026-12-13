@@ -148,6 +148,10 @@ GrantOutcome RevokeWriteCapability(const base::FilePath& directory,
                                    const base::win::Sid& capability,
                                    const GrantOptions& options);
 
+// Takes the low label off `directory` alone, nothing below it, so that the
+// directory no longer counts as granted. Best effort; takes no lock.
+void ClearGrantRootLabel(const base::FilePath& directory);
+
 // Reads the descriptor of `directory` without taking the lock. nullopt when
 // it cannot be read.
 std::optional<GrantPresence> ReadGrantPresence(

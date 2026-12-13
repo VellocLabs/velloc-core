@@ -15,8 +15,10 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/run_loop.h"
 #include "base/scoped_environment_variable_override.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -1431,8 +1433,10 @@ TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
 
   service.SetWorkspaceOpGateForTesting(base::BindRepeating(
       [](std::atomic<bool>* held_once, base::WaitableEvent* started,
-         base::WaitableEvent* release) {
-        if (!held_once->exchange(true)) {
+         base::WaitableEvent* release,
+         NexusShellServiceImpl::WorkspaceOpStage stage) {
+        if (stage == NexusShellServiceImpl::WorkspaceOpStage::kBeforeWork &&
+            !held_once->exchange(true)) {
           started->Signal();
           base::ScopedAllowBaseSyncPrimitivesForTesting allow;
           release->Wait();
@@ -1452,7 +1456,7 @@ TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(started.TimedWait(base::Seconds(10)));
 
-  remote->CancelWorkspacePrepare(root.GetPath());
+  remote->CancelWorkspacePrepare(root.GetPath(), base::DoNothing());
   WorkspaceProgressRecorder busy_recorder;
   const mojom::WorkspacePrepareResultPtr busy =
       RunPrepare(remote, root.GetPath(), &busy_recorder);
@@ -1477,6 +1481,173 @@ TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
       RunPrepare(remote, root.GetPath(), &retry_recorder);
   ASSERT_TRUE(retried);
   EXPECT_TRUE(retried->ready) << retried->reason;
+}
+
+// Holds each prepare / revoke operation of a service once its work is done,
+// before its answer is posted, until `Release`.
+class AfterWorkGate {
+ public:
+  explicit AfterWorkGate(NexusShellServiceImpl& service) {
+    service.SetWorkspaceOpGateForTesting(base::BindRepeating(
+        [](base::WaitableEvent* finished, base::WaitableEvent* release,
+           NexusShellServiceImpl::WorkspaceOpStage stage) {
+          if (stage == NexusShellServiceImpl::WorkspaceOpStage::kAfterWork) {
+            finished->Signal();
+            base::ScopedAllowBaseSyncPrimitivesForTesting allow;
+            release->Wait();
+          }
+        },
+        &finished_, &release_));
+  }
+  // Releases a held worker on every exit path.
+  ~AfterWorkGate() { release_.Signal(); }
+
+  bool WaitForFinishedWork() { return finished_.TimedWait(base::Seconds(30)); }
+  void Release() { release_.Signal(); }
+
+ private:
+  base::WaitableEvent finished_;
+  base::WaitableEvent release_{base::WaitableEvent::ResetPolicy::MANUAL};
+};
+
+void RunCancel(mojo::Remote<mojom::NexusShellService>& remote,
+               const base::FilePath& root) {
+  base::RunLoop loop;
+  remote->CancelWorkspacePrepare(root, loop.QuitClosure());
+  loop.Run();
+}
+
+// A cancel the service answers while the prepare is still unanswered ends
+// that prepare cancelled and undone, even when its walk was already over.
+TEST(NexusShellServiceImplTest, CancelAfterTheWalkStillUndoesThePrepare) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir root;
+  ASSERT_TRUE(root.CreateUniqueTempDir());
+  ASSERT_TRUE(base::WriteFile(root.GetPath().AppendASCII("a.txt"), "a"));
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  std::optional<AfterWorkGate> gate(std::in_place, service);
+
+  WorkspaceProgressRecorder recorder;
+  mojom::WorkspacePrepareResultPtr first;
+  base::RunLoop first_loop;
+  remote->PrepareWorkspace(
+      root.GetPath(), recorder.Bind(),
+      base::BindLambdaForTesting([&](mojom::WorkspacePrepareResultPtr answer) {
+        first = std::move(answer);
+        first_loop.Quit();
+      }));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(gate->WaitForFinishedWork());
+
+  RunCancel(remote, root.GetPath());
+  EXPECT_FALSE(first);
+  gate->Release();
+  first_loop.Run();
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(first->ready);
+  EXPECT_EQ(first->reason, "cancelled");
+  EXPECT_FALSE(RunReadiness(remote, root.GetPath()));
+
+  gate.reset();
+  service.SetWorkspaceOpGateForTesting({});
+  WorkspaceProgressRecorder retry_recorder;
+  const mojom::WorkspacePrepareResultPtr retried =
+      RunPrepare(remote, root.GetPath(), &retry_recorder);
+  ASSERT_TRUE(retried);
+  EXPECT_TRUE(retried->ready) << retried->reason;
+  EXPECT_TRUE(RunReadiness(remote, root.GetPath()));
+  WorkspaceProgressRecorder revoke_recorder;
+  RunRevoke(remote, root.GetPath(), &revoke_recorder);
+}
+
+// A prepare that found its root prepared already wrote nothing: a cancel
+// leaves that earlier preparation in place.
+TEST(NexusShellServiceImplTest, CancelKeepsAnEarlierPreparation) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir root;
+  ASSERT_TRUE(root.CreateUniqueTempDir());
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  WorkspaceProgressRecorder recorder;
+  const mojom::WorkspacePrepareResultPtr prepared =
+      RunPrepare(remote, root.GetPath(), &recorder);
+  ASSERT_TRUE(prepared);
+  ASSERT_TRUE(prepared->ready) << prepared->reason;
+
+  std::optional<AfterWorkGate> gate(std::in_place, service);
+  WorkspaceProgressRecorder again_recorder;
+  mojom::WorkspacePrepareResultPtr again;
+  base::RunLoop again_loop;
+  remote->PrepareWorkspace(
+      root.GetPath(), again_recorder.Bind(),
+      base::BindLambdaForTesting([&](mojom::WorkspacePrepareResultPtr answer) {
+        again = std::move(answer);
+        again_loop.Quit();
+      }));
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(gate->WaitForFinishedWork());
+  RunCancel(remote, root.GetPath());
+  gate->Release();
+  again_loop.Run();
+  ASSERT_TRUE(again);
+  EXPECT_TRUE(again->ready) << again->reason;
+  EXPECT_FALSE(again->changed);
+  EXPECT_TRUE(RunReadiness(remote, root.GetPath()));
+
+  gate.reset();
+  service.SetWorkspaceOpGateForTesting({});
+  WorkspaceProgressRecorder revoke_recorder;
+  RunRevoke(remote, root.GetPath(), &revoke_recorder);
+}
+
+// Progress of a large tree crosses the pipe a few times a second, not once
+// per object, and its last report carries the final counts.
+TEST(NexusShellServiceImplTest, WorkspaceProgressIsThrottledByTime) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir root;
+  ASSERT_TRUE(root.CreateUniqueTempDir());
+  constexpr int kDirectories = 20;
+  constexpr int kFilesPerDirectory = 150;
+  for (int d = 0; d < kDirectories; ++d) {
+    const base::FilePath dir =
+        root.GetPath().AppendASCII("d" + base::NumberToString(d));
+    ASSERT_TRUE(base::CreateDirectory(dir));
+    for (int f = 0; f < kFilesPerDirectory; ++f) {
+      ASSERT_TRUE(base::WriteFile(
+          dir.AppendASCII("f" + base::NumberToString(f) + ".txt"), "x"));
+    }
+  }
+  constexpr uint64_t kObjects =
+      1 + kDirectories + kDirectories * kFilesPerDirectory;
+
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  WorkspaceProgressRecorder recorder;
+  const base::ElapsedTimer timer;
+  const mojom::WorkspacePrepareResultPtr prepared =
+      RunPrepare(remote, root.GetPath(), &recorder);
+  const base::TimeDelta elapsed = timer.Elapsed();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(prepared);
+  ASSERT_TRUE(prepared->ready) << prepared->reason;
+  EXPECT_EQ(prepared->objects_done, kObjects);
+
+  LOG(INFO) << "progress reports: " << recorder.reports << " for "
+            << prepared->objects_done << " objects in " << elapsed;
+  // One report per started interval, and the final one.
+  EXPECT_LE(recorder.reports, elapsed / base::Milliseconds(250) + 2);
+  EXPECT_EQ(recorder.last_done, prepared->objects_done);
+  EXPECT_EQ(recorder.last_failed, prepared->objects_failed);
+
+  WorkspaceProgressRecorder revoke_recorder;
+  const mojom::WorkspacePrepareResultPtr revoked =
+      RunRevoke(remote, root.GetPath(), &revoke_recorder);
+  ASSERT_TRUE(revoked);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(revoke_recorder.last_done, revoked->objects_done);
 }
 
 TEST(NexusShellServiceImplTest, ExecRefusesAnUnpreparedWorkspace) {

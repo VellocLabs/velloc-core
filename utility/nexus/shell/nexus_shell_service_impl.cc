@@ -42,9 +42,17 @@
 
 namespace nexus {
 
-// Forwards one prepare / revoke call's progress to the browser and carries
-// its cancel request back to the worker. Progress originates on the worker,
-// so every report is posted to the binding sequence, where the remote lives.
+namespace {
+
+// The shortest gap between two progress reports of one prepare / revoke
+// call; its final counts always follow before its answer (F-44 R39).
+constexpr base::TimeDelta kWorkspaceProgressInterval = base::Milliseconds(250);
+
+}  // namespace
+
+// Forwards one prepare / revoke call's progress to the browser, at most once
+// per `kWorkspaceProgressInterval`. Progress originates on the worker, so
+// every report is posted to the binding sequence, where the remote lives.
 class NexusShellServiceImpl::WorkspaceOpObserver
     : public mojom::WorkspacePrepareObserver,
       public std::enable_shared_from_this<WorkspaceOpObserver> {
@@ -60,13 +68,40 @@ class NexusShellServiceImpl::WorkspaceOpObserver
   // mojom::WorkspacePrepareObserver: the shell service is always the server.
   void OnProgress(uint64_t /*done*/, uint64_t /*failed*/) override {}
 
+  // Contract: the callback and `Flush` run on the worker, one at a time.
   base::RepeatingCallback<void(uint64_t, uint64_t)> progress_callback() {
-    return base::BindRepeating(&WorkspaceOpObserver::PostReport,
+    return base::BindRepeating(&WorkspaceOpObserver::Report,
                                base::Unretained(this));
   }
 
+  // Sends the operation's final counts, those of its answer, unless they
+  // were the last sent. The running counts add up every walk of the tree,
+  // so they may differ. Called on the worker once the operation's work is
+  // done, so the report is posted before its answer.
+  void Flush(uint64_t done, uint64_t failed) {
+    if (!sent_any_ && done == 0 && failed == 0) {
+      return;
+    }
+    if (sent_any_ && done == sent_done_ && failed == sent_failed_) {
+      return;
+    }
+    PostReport(done, failed);
+  }
+
  private:
+  void Report(uint64_t done, uint64_t failed) {
+    const base::TimeTicks now = base::TimeTicks::Now();
+    if (!last_sent_.is_null() && now - last_sent_ < kWorkspaceProgressInterval) {
+      return;
+    }
+    last_sent_ = now;
+    PostReport(done, failed);
+  }
+
   void PostReport(uint64_t done, uint64_t failed) {
+    sent_any_ = true;
+    sent_done_ = done;
+    sent_failed_ = failed;
     // Keep the observer alive until the posted report runs: the call may
     // finish (and drop its owner) while a progress report is still queued.
     binding_runner_->PostTask(
@@ -83,6 +118,11 @@ class NexusShellServiceImpl::WorkspaceOpObserver
 
   mojo::Remote<mojom::WorkspacePrepareObserver> remote_;
   scoped_refptr<base::SequencedTaskRunner> binding_runner_;
+  // Worker only.
+  base::TimeTicks last_sent_;
+  bool sent_any_ = false;
+  uint64_t sent_done_ = 0;
+  uint64_t sent_failed_ = 0;
 };
 
 namespace {
@@ -633,16 +673,17 @@ void NexusShellServiceImpl::IsWorkspacePrepared(
 }
 
 void NexusShellServiceImpl::CancelWorkspacePrepare(
-    const base::FilePath& root) {
+    const base::FilePath& root,
+    CancelWorkspacePrepareCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const base::FilePath::StringType key = FoldGrantPath(root);
   auto it = cancel_flags_.find(key);
-  if (it == cancel_flags_.end()) {
-    return;
+  if (it != cancel_flags_.end()) {
+    for (const auto& flag : it->second) {
+      flag->store(true);
+    }
   }
-  for (const auto& flag : it->second) {
-    flag->store(true);
-  }
+  std::move(callback).Run();
 }
 
 void NexusShellServiceImpl::StartWorkspaceOp(
@@ -690,12 +731,22 @@ void NexusShellServiceImpl::StartWorkspaceOp(
     work = base::BindOnce(&RevokeWorkspaceForBridge, root, settings, progress,
                           cancelled);
   }
+  work = base::BindOnce(
+      [](std::shared_ptr<WorkspaceOpObserver> observer,
+         base::OnceCallback<BridgePrepareOutcome()> work) {
+        BridgePrepareOutcome outcome = std::move(work).Run();
+        observer->Flush(outcome.objects_done, outcome.objects_failed);
+        return outcome;
+      },
+      op_observer, std::move(work));
   if (workspace_op_gate_) {
     work = base::BindOnce(
-        [](base::RepeatingCallback<void()> gate,
+        [](WorkspaceOpGate gate,
            base::OnceCallback<BridgePrepareOutcome()> work) {
-          gate.Run();
-          return std::move(work).Run();
+          gate.Run(WorkspaceOpStage::kBeforeWork);
+          BridgePrepareOutcome outcome = std::move(work).Run();
+          gate.Run(WorkspaceOpStage::kAfterWork);
+          return outcome;
         },
         workspace_op_gate_, std::move(work));
   }
@@ -715,10 +766,27 @@ void NexusShellServiceImpl::OnWorkspaceOpDone(
     bool prepare,
     const base::FilePath& root,
     std::shared_ptr<std::atomic<bool>> cancel_flag,
-    std::shared_ptr<WorkspaceOpObserver> /*observer*/,
+    std::shared_ptr<WorkspaceOpObserver> observer,
     base::OnceCallback<void(mojom::WorkspacePrepareResultPtr)> done,
     BridgePrepareOutcome outcome) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // A cancel that reached this sequence before the answer wins over a walk
+  // that finished first: what the prepare wrote is taken back, and the root
+  // stays busy until that is done (F-44 R39). A prepare that wrote nothing
+  // found the root prepared already; there is nothing to undo.
+  if (prepare && outcome.ready && outcome.changed && cancel_flag->load()) {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE,
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+        base::BindOnce(&UndoCancelledPrepareForBridge, root,
+                       workspace_settings_, std::move(outcome)),
+        base::BindOnce(&NexusShellServiceImpl::OnWorkspaceOpDone,
+                       weak_factory_.GetWeakPtr(), prepare, root, cancel_flag,
+                       std::move(observer), std::move(done)));
+    return;
+  }
 
   const base::FilePath::StringType key = FoldGrantPath(root);
   if (!key.empty()) {

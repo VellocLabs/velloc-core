@@ -656,6 +656,10 @@ GrantOutcome GrantWriteCapability(const base::FilePath& directory,
   return outcome;
 }
 
+void ClearGrantRootLabel(const base::FilePath& directory) {
+  ClearRootLabelOnly(directory);
+}
+
 GrantOutcome RevokeWriteCapability(const base::FilePath& directory,
                                    const base::win::Sid& capability,
                                    const GrantOptions& options) {

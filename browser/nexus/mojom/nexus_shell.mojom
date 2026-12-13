@@ -338,10 +338,13 @@ interface NexusShellService {
                   pending_remote<WorkspacePrepareObserver> observer)
       => (WorkspacePrepareResult result);
 
-  // Asks the run of PrepareWorkspace or RevokeWorkspace on `root` to stop.
-  // That call answers `ready = false`, reason "cancelled", and a later
-  // prepare starts over. A no-op when nothing is running there.
-  CancelWorkspacePrepare(mojo_base.mojom.FilePath root);
+  // Asks the run of PrepareWorkspace or RevokeWorkspace on `root` to stop,
+  // and answers once the request is applied (F-44 R39). A PrepareWorkspace
+  // still unanswered then answers `ready = false`, reason "cancelled", with
+  // what it wrote undone, and a later prepare starts over; one that wrote
+  // nothing answers as it would have. A RevokeWorkspace whose walk is over
+  // answers its own outcome. A no-op when nothing is running there.
+  CancelWorkspacePrepare(mojo_base.mojom.FilePath root) => ();
 
   // Synchronous child-process invocation. `ok = false` with `error_code` /
   // `error_message` only for pre-launch rejections; after launch the outcome is

@@ -223,11 +223,13 @@ WorkspacePrepareResult PrepareWorkspace(
                   /*keep_write_root=*/true);
 }
 
-WorkspacePrepareResult RevokeWorkspace(
+namespace {
+
+WorkspacePrepareResult RevokeWorkspaceIn(
     const base::FilePath& workspace,
     const ConfinedWorkspaceSettings& settings,
+    const GrantEnvironment& environment,
     const WorkspacePrepareOptions& options) {
-  const GrantEnvironment environment = EnvironmentFor(settings);
   ProgressCount count;
   GrantOptions grant_options = OptionsFor(environment, options, &count);
   WorkspaceGrant grant =
@@ -253,6 +255,35 @@ WorkspacePrepareResult RevokeWorkspace(
   }
   return ToResult(std::move(grant.outcome), grant.root, grant.capability,
                   /*keep_write_root=*/false);
+}
+
+}  // namespace
+
+WorkspacePrepareResult RevokeWorkspace(
+    const base::FilePath& workspace,
+    const ConfinedWorkspaceSettings& settings,
+    const WorkspacePrepareOptions& options) {
+  return RevokeWorkspaceIn(workspace, settings, EnvironmentFor(settings),
+                           options);
+}
+
+WorkspacePrepareResult UndoWorkspacePrepare(
+    const base::FilePath& workspace,
+    const ConfinedWorkspaceSettings& settings,
+    base::TimeDelta lock_timeout) {
+  GrantEnvironment environment = EnvironmentFor(settings);
+  environment.lock_timeout = lock_timeout;
+  WorkspacePrepareResult undone = RevokeWorkspaceIn(
+      workspace, settings, environment, WorkspacePrepareOptions());
+  if (!undone.ready()) {
+    DWORD error = ERROR_SUCCESS;
+    const std::optional<base::FilePath> root =
+        ResolveGrantDirectory(workspace, &error);
+    if (root) {
+      ClearGrantRootLabel(*root);
+    }
+  }
+  return undone;
 }
 
 WorkspacePrepareResult RevokeRecordedRoot(

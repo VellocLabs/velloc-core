@@ -23,7 +23,7 @@ namespace {
 TEST(ConfinementBackendTest, DescribesThePlatformsBackend) {
   const ConfinementBackendInfo info = DescribeConfinementBackend();
 #if BUILDFLAG(IS_WIN)
-  EXPECT_EQ(info.id, "windows-restricted-token");
+  EXPECT_EQ(info.id, "windows-native");
   EXPECT_TRUE(info.available);
   EXPECT_EQ(info.enforcement, ConfinementEnforcement::kPartial);
   EXPECT_EQ(info.unconfinable_shells, std::vector<std::string>{"bash"});

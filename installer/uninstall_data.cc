@@ -8,6 +8,8 @@
 #include "base/files/file_util.h"
 #include "base/logging.h"
 #include "custom_browser/common/nexus_runtime_paths.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
+#include "custom_browser/utility/nexus/shell/sandbox/sandbox_uninstall_win.h"
 
 namespace custom_browser::installer {
 
@@ -28,6 +30,21 @@ bool DeleteNexusRuntimeData() {
     return false;
   }
   return true;
+}
+
+bool RemoveShellSandboxPreparation() {
+  if (GetNexusRuntimeDir().empty()) {
+    LOG(ERROR) << "No home directory; no sandbox record to read.";
+    return false;
+  }
+  const nexus::SandboxUninstallResult result = nexus::RemoveSandboxPreparation(
+      nexus::ConfinedWorkspaceSettings::ForCurrentUser());
+  if (!result.state_removed) {
+    LOG(ERROR) << "Sandbox preparation left behind: " << result.failed
+               << " failed, timed out " << result.timed_out
+               << ", record unreadable " << result.record_unreadable;
+  }
+  return result.state_removed;
 }
 
 }  // namespace custom_browser::installer

@@ -35,9 +35,10 @@ copy("console_host") {
   outputs = [ "$root_out_dir/{{source_file_part}}" ]
 }
 
-# Uninstall-time cleanup of the Nexus runtime data (`~/.velloc`). setup.exe
-# links it (//chrome/installer/setup:lib, enable_custom_browser) and calls
-# it from its uninstall when the profile is deleted too.
+# Uninstall-time cleanup of the Nexus runtime data (`~/.velloc`) and of what
+# the shell write sandbox prepared. setup.exe links it
+# (//chrome/installer/setup:lib, enable_custom_browser) and calls the sandbox
+# cleanup on every uninstall, the data deletion when the profile goes too.
 source_set("uninstall_data") {
   sources = [
     "uninstall_data.cc",
@@ -46,6 +47,9 @@ source_set("uninstall_data") {
   deps = [
     "//base",
     "//custom_browser/common:common",
+
+    # The shell write sandbox's record of prepared folders and its revoke.
+    "//custom_browser/utility/nexus/shell:sandbox_grant",
   ]
   visibility = [
     ":*",

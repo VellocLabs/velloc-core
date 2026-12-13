@@ -15,6 +15,17 @@ namespace nexus {
 // Contract: on Windows every `PreparedWriteRoot` is made by this backend.
 const base::win::Sid* WriteCapabilityOf(const PreparedWriteRoot* write_root);
 
+// Takes the capability of `recorded_root`, a root as `PreparedRootRecord`
+// lists it, off `directory`, where that folder is now. Waits at most
+// `lock_timeout` for another editor of `directory`. Leaves the record to the
+// caller. Otherwise the contract of `RevokeWorkspace`.
+WorkspacePrepareResult RevokeRecordedRoot(
+    const base::FilePath& recorded_root,
+    const base::FilePath& directory,
+    const ConfinedWorkspaceSettings& settings,
+    const WorkspacePrepareOptions& options,
+    base::TimeDelta lock_timeout);
+
 }  // namespace nexus
 
 #endif  // CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_CONFINED_WORKSPACE_WIN_H_

@@ -5,14 +5,18 @@
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
 
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/strings/string_util.h"
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_capability_sid_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_test_util_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/prepared_root_record_win.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace nexus {
@@ -32,6 +36,20 @@ class ConfinedWorkspaceTest : public testing::Test {
     settings_.state_dir = base_.AppendASCII("state");
     settings_.temp_root = base_.AppendASCII("temp");
     ASSERT_TRUE(base::CreateDirectory(settings_.temp_root));
+  }
+
+  // The recorded roots; `base_` alone when the record cannot be read.
+  std::vector<base::FilePath> Recorded() const {
+    const std::optional<std::vector<PreparedRootEntry>> entries =
+        PreparedRootRecord(settings_.state_dir).Read();
+    if (!entries) {
+      return {base_};
+    }
+    std::vector<base::FilePath> roots;
+    for (const PreparedRootEntry& entry : *entries) {
+      roots.push_back(entry.root);
+    }
+    return roots;
   }
 
   base::ScopedTempDir scratch_;
@@ -127,6 +145,52 @@ TEST_F(ConfinedWorkspaceTest, RefusalsChangeNothing) {
       PrepareWorkspace(base_.AppendASCII("absent"), settings_, {});
   EXPECT_EQ(missing.reason, "not-a-directory");
   EXPECT_FALSE(IsWorkspacePrepared(base_.AppendASCII("absent")));
+
+  EXPECT_EQ(Recorded(), std::vector<base::FilePath>());
+}
+
+TEST_F(ConfinedWorkspaceTest, PrepareRecordsTheRootAndRevokeDropsIt) {
+  ASSERT_TRUE(PrepareWorkspace(workspace_, settings_, {}).ready());
+  EXPECT_EQ(Recorded(), std::vector<base::FilePath>{workspace_});
+
+  // Preparing again, under another spelling, lists the root once.
+  ASSERT_TRUE(PrepareWorkspace(base::FilePath(base::ToUpperASCII(
+                                   workspace_.value())),
+                               settings_, {})
+                  .ready());
+  EXPECT_EQ(Recorded(), std::vector<base::FilePath>{workspace_});
+
+  ASSERT_TRUE(RevokeWorkspace(workspace_, settings_, {}).ready());
+  EXPECT_EQ(Recorded(), std::vector<base::FilePath>());
+}
+
+TEST_F(ConfinedWorkspaceTest, PrepareOfAPreparedRootListsItAgain) {
+  ASSERT_TRUE(PrepareWorkspace(workspace_, settings_, {}).ready());
+  ASSERT_TRUE(PreparedRootRecord(settings_.state_dir).Remove(workspace_));
+  const WorkspacePrepareResult again =
+      PrepareWorkspace(workspace_, settings_, {});
+  ASSERT_TRUE(again.ready());
+  EXPECT_FALSE(again.changed);
+  EXPECT_EQ(Recorded(), std::vector<base::FilePath>{workspace_});
+}
+
+TEST_F(ConfinedWorkspaceTest, RevokeOfAVanishedRootDropsIt) {
+  ASSERT_TRUE(PrepareWorkspace(workspace_, settings_, {}).ready());
+  ASSERT_TRUE(base::DeletePathRecursively(workspace_));
+  EXPECT_EQ(RevokeWorkspace(workspace_, settings_, {}).reason,
+            "not-a-directory");
+  EXPECT_EQ(Recorded(), std::vector<base::FilePath>());
+}
+
+TEST_F(ConfinedWorkspaceTest, WorkspaceHoldingTheStateDirectoryIsRefused) {
+  settings_.state_dir = workspace_.AppendASCII("a").AppendASCII("state");
+  const WorkspacePrepareResult result =
+      PrepareWorkspace(workspace_, settings_, {});
+  EXPECT_EQ(result.status, WorkspacePrepareStatus::kFailed);
+  EXPECT_EQ(result.reason, "state-dir-inside-workspace");
+  EXPECT_FALSE(IsWorkspacePrepared(workspace_));
+  EXPECT_TRUE(ReadLabelEntries(workspace_).empty());
+  EXPECT_FALSE(base::PathExists(settings_.state_dir));
 }
 
 }  // namespace

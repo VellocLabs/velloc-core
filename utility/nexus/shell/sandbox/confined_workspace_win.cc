@@ -6,14 +6,18 @@
 
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/threading/scoped_blocking_call.h"
 #include "custom_browser/utility/nexus/shell/sandbox/acl_grant_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace_backend.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_capability_sid_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/grant_path_rules.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_root_check_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/prepared_root_record_win.h"
 #include "custom_browser/utility/nexus/shell/sandbox/workspace_grant_win.h"
 
 namespace nexus {
@@ -135,6 +139,33 @@ WorkspacePrepareResult ToResult(GrantOutcome outcome,
   return result;
 }
 
+// True when `workspace` is listed with a folder identity that still names a
+// folder, renamed or moved: its line is what lets uninstall find it.
+bool FolderLivesOn(const PreparedRootRecord& record,
+                   const base::FilePath& workspace) {
+  const std::optional<std::vector<PreparedRootEntry>> entries = record.Read();
+  if (!entries) {
+    return true;
+  }
+  const base::FilePath::StringType folded = FoldGrantPath(workspace);
+  for (const PreparedRootEntry& entry : *entries) {
+    if (FoldGrantPath(entry.root) == folded && !entry.folder_id.empty() &&
+        FindFolderById(entry.folder_id, entry.root)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A refusal made before any grant: nothing was written.
+WorkspacePrepareResult Refusal(const char* reason, const base::FilePath& root) {
+  WorkspacePrepareResult result;
+  result.status = WorkspacePrepareStatus::kFailed;
+  result.reason = reason;
+  result.root = root;
+  return result;
+}
+
 }  // namespace
 
 const base::win::Sid* WriteCapabilityOf(const PreparedWriteRoot* write_root) {
@@ -147,12 +178,47 @@ WorkspacePrepareResult PrepareWorkspace(
     const base::FilePath& workspace,
     const ConfinedWorkspaceSettings& settings,
     const WorkspacePrepareOptions& options) {
+  base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::MAY_BLOCK);
+  // The root goes on the record before anything is written, so that an
+  // uninstall finds every root a grant may have reached.
   const GrantEnvironment environment = EnvironmentFor(settings);
+  PreparedRootRecord record(settings.state_dir);
+  bool recorded = false;
+  DWORD error = ERROR_SUCCESS;
+  const std::optional<base::FilePath> root =
+      ResolveGrantDirectory(workspace, &error);
+  // A root the grant refuses outright is left to report its own status.
+  if (root && JudgeGrantRoot(*root, environment.root_rules) ==
+                  GrantRootVerdict::kAcceptable) {
+    // Security: a confined child must not reach the record or the locks.
+    const base::FilePath state_dir =
+        ResolveGrantDirectory(settings.state_dir, &error)
+            .value_or(settings.state_dir);
+    if (GrantPathEqualsOrContains(*root, state_dir)) {
+      return Refusal("state-dir-inside-workspace", *root);
+    }
+    if (!record.Add(*root, &recorded)) {
+      return Refusal("record-unavailable", *root);
+    }
+  }
   ProgressCount count;
   GrantOptions grant_options = OptionsFor(environment, options, &count);
   WorkspaceGrant grant =
       GrantWorkspaceWrite(workspace, environment, grant_options.progress,
                           grant_options.cancelled);
+  const bool touched =
+      grant.outcome.wrote ||
+      StatusFor(grant.outcome.status) == WorkspacePrepareStatus::kReady;
+  bool ignored = false;
+  if (recorded && !touched && !record.Remove(*root)) {
+    LOG(ERROR) << "Could not drop an unprepared root from the record.";
+  }
+  // Listed again: a revoke of the same root may have dropped the line while
+  // this grant waited for the directory.
+  if (root && touched && !grant.root.empty() &&
+      !record.Add(grant.root, &ignored)) {
+    LOG(ERROR) << "Could not keep a prepared root on the record.";
+  }
   return ToResult(std::move(grant.outcome), grant.root, grant.capability,
                   /*keep_write_root=*/true);
 }
@@ -167,8 +233,57 @@ WorkspacePrepareResult RevokeWorkspace(
   WorkspaceGrant grant =
       RevokeWorkspaceWrite(workspace, environment, grant_options.progress,
                            grant_options.cancelled);
+  PreparedRootRecord record(settings.state_dir);
+  if (grant.outcome.ok()) {
+    if (!record.Remove(grant.root)) {
+      LOG(ERROR) << "Could not drop a revoked root from the record.";
+    }
+    // A prepare of the same root may have run between the walk and the edit.
+    bool ignored = false;
+    const std::optional<GrantPresence> presence =
+        grant.capability ? ReadGrantPresence(grant.root, *grant.capability)
+                         : std::nullopt;
+    if (presence && presence->allow_entry &&
+        !record.Add(grant.root, &ignored)) {
+      LOG(ERROR) << "Could not keep a prepared root on the record.";
+    }
+  } else if (grant.outcome.status == GrantStatus::kNotADirectory &&
+             !FolderLivesOn(record, workspace) && !record.Remove(workspace)) {
+    LOG(ERROR) << "Could not drop a vanished root from the record.";
+  }
   return ToResult(std::move(grant.outcome), grant.root, grant.capability,
                   /*keep_write_root=*/false);
+}
+
+WorkspacePrepareResult RevokeRecordedRoot(
+    const base::FilePath& recorded_root,
+    const base::FilePath& directory,
+    const ConfinedWorkspaceSettings& settings,
+    const WorkspacePrepareOptions& options,
+    base::TimeDelta lock_timeout) {
+  base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::MAY_BLOCK);
+  DWORD error = ERROR_SUCCESS;
+  const std::optional<base::FilePath> resolved =
+      ResolveGrantDirectory(directory, &error);
+  const std::optional<base::win::Sid> sid =
+      WorkspaceCapabilitySid(recorded_root);
+  GrantOutcome outcome;
+  if (!resolved) {
+    outcome.status = GrantStatus::kNotADirectory;
+    outcome.win32_error = error;
+    return ToResult(std::move(outcome), base::FilePath(), std::nullopt, false);
+  }
+  if (!sid) {
+    outcome.status = GrantStatus::kApplyFailed;
+    outcome.win32_error = ERROR_INVALID_SID;
+    return ToResult(std::move(outcome), *resolved, std::nullopt, false);
+  }
+  GrantEnvironment environment = EnvironmentFor(settings);
+  environment.lock_timeout = lock_timeout;
+  ProgressCount count;
+  const GrantOptions grant_options = OptionsFor(environment, options, &count);
+  outcome = RevokeWriteCapability(*resolved, *sid, grant_options);
+  return ToResult(std::move(outcome), *resolved, std::nullopt, false);
 }
 
 bool IsWorkspacePrepared(const base::FilePath& workspace) {

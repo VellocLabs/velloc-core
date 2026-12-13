@@ -79,6 +79,30 @@ source_set("child_process_runner") {
     "child_process_runner.h",
   ]
 
+  public_deps = [
+    ":confined_launch",
+    "//base",
+  ]
+}
+
+# A confined launch of a shell child (F-44): the platform-neutral request,
+# and the backend that carries it out, chosen by platform.
+source_set("confined_launch") {
+  sources = [
+    "sandbox/confined_launch.cc",
+    "sandbox/confined_launch.h",
+  ]
+  if (is_win) {
+    sources += [
+      "sandbox/confined_launch_win.cc",
+      "sandbox/confined_launch_win.h",
+      "sandbox/confined_token_win.cc",
+      "sandbox/confined_token_win.h",
+    ]
+  } else {
+    sources += [ "sandbox/confined_launch_unsupported.cc" ]
+  }
+
   public_deps = [ "//base" ]
 }
 
@@ -313,17 +337,23 @@ source_set("unit_tests") {
     "nexus_shell_service_impl_unittest.cc",
     "pty_console_host_unittest.cc",
     "safe_command_policy_unittest.cc",
+    "sandbox/confined_launch_unittest.cc",
     "shell_resolver_unittest.cc",
   ]
   if (is_win) {
     sources += [
       "pty_child_process_unittest.cc",
+      "sandbox/confined_launch_win_unittest.cc",
+      "sandbox/confined_token_win_unittest.cc",
+      "sandbox/sandbox_test_util_win.cc",
+      "sandbox/sandbox_test_util_win.h",
       "wrapper_command_line_unittest.cc",
     ]
   }
 
   deps = [
     ":child_process_runner",
+    ":confined_launch",
     ":install_hints",
     ":media_service",
     ":nexus_shell_service",
@@ -331,6 +361,7 @@ source_set("unit_tests") {
     ":pty_console_host",
     ":safe_command_policy",
     ":shell_resolver",
+    ":streaming_child_process",
     ":wrapper_command_line",
     "//base",
     "//base/test:test_support",

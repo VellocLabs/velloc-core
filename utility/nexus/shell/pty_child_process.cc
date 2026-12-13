@@ -18,6 +18,7 @@
 #include "base/task/thread_pool.h"
 #include "base/win/scoped_process_information.h"
 #include "base/win/startup_information.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_launch_win.h"
 
 namespace nexus {
 
@@ -159,6 +160,14 @@ PtyChildProcess::LaunchResult PtyChildProcess::LaunchOnWorker(
     result.error_message = "no pseudoconsole on this host";
     return result;
   }
+  scoped_refptr<ConfinedToken> confined_token;
+  if (request.confinement) {
+    confined_token = ConfinedTokenOf(*request.confinement);
+    if (!confined_token) {
+      result.error_message = "no backend can confine this shell";
+      return result;
+    }
+  }
 
   // Both pipes stay non-inheritable: the console host receives its own
   // duplicates of `in_read` / `out_write` from the create call, and the
@@ -240,11 +249,24 @@ PtyChildProcess::LaunchResult PtyChildProcess::LaunchOnWorker(
       request.cwd.empty() ? nullptr : request.cwd.value().c_str();
 
   PROCESS_INFORMATION temp_process_info = {};
-  if (!::CreateProcessW(nullptr, writable_cmdline.data(), nullptr, nullptr,
-                        /*bInheritHandles=*/FALSE, creation_flags,
-                        env_block.data(), current_directory, startup_info,
-                        &temp_process_info)) {
-    PLOG(ERROR) << "[PtyChildProcess] CreateProcessW failed";
+  // A confined shell is created under its token; nothing else about the
+  // launch differs.
+  const BOOL created =
+      confined_token
+          ? ::CreateProcessAsUserW(confined_token->handle(), nullptr,
+                                   writable_cmdline.data(), nullptr, nullptr,
+                                   /*bInheritHandles=*/FALSE, creation_flags,
+                                   env_block.data(), current_directory,
+                                   startup_info, &temp_process_info)
+          : ::CreateProcessW(nullptr, writable_cmdline.data(), nullptr,
+                             nullptr, /*bInheritHandles=*/FALSE,
+                             creation_flags, env_block.data(),
+                             current_directory, startup_info,
+                             &temp_process_info);
+  if (!created) {
+    PLOG(ERROR) << "[PtyChildProcess] "
+                << (confined_token ? "CreateProcessAsUserW" : "CreateProcessW")
+                << " failed";
     table.close(console);
     result.error_message =
         "failed to launch " + request.exe.AsUTF8Unsafe() + " under a console";

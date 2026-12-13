@@ -18,6 +18,7 @@
 #include "base/process/process_handle.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_launch.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "base/win/scoped_handle.h"
@@ -76,6 +77,12 @@ struct ChildProcessRequest {
   // fit.
   std::wstring command_line;
 #endif
+
+  // Security: when set, the child is launched confined as it describes
+  // (F-44), and a launch that cannot do so fails with
+  // `kConfinementUnavailableCode`. Unset launches the child as this
+  // process's own user.
+  std::optional<ConfinedLaunch> confinement;
 };
 
 #if BUILDFLAG(IS_WIN)

@@ -25,6 +25,7 @@
 #include "base/win/scoped_handle.h"
 #include "base/win/scoped_process_information.h"
 #include "base/win/startup_information.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_launch_win.h"
 #elif BUILDFLAG(IS_POSIX)
 #include <fcntl.h>
 #include <signal.h>
@@ -368,6 +369,14 @@ ChildProcessOutcome RunChildProcessWithOutput(
     ChildProcessOutputCallback on_output) {
   ChildProcessOutcome outcome;
 
+  if (request.confinement && !CanLaunchConfined(*request.confinement)) {
+    outcome.launched = false;
+    outcome.launch_error_code = kConfinementUnavailableCode;
+    outcome.launch_error_message =
+        "This child must be confined and no backend can confine it";
+    return outcome;
+  }
+
   // Set up two temp files for stdout/stderr capture. We delete them at
   // the end of this function regardless of outcome.
   base::FilePath stdout_path;
@@ -489,10 +498,24 @@ ChildProcessOutcome RunChildProcessWithOutput(
   // child never flashes a window. `options.start_hidden`/handles above are
   // unused on this path but left intact to document the intended stdio wiring
   // and keep the POSIX branch (which does use `options`) unchanged.
-  base::Process process = LaunchChildWithoutWindow(
-      WindowsCommandLineFor(request), request.cwd, request.env,
-      request.inherit_environment, stdin_handle.get(), stdout_handle.get(),
-      stderr_handle.get());
+  base::Process process;
+  if (request.confinement) {
+    // A confined child is created inside the job; without one it is not
+    // launched at all.
+    scoped_refptr<ConfinedToken> confined_token =
+        ConfinedTokenOf(*request.confinement);
+    if (job.is_valid() && confined_token) {
+      process = LaunchConfinedStdioChild(
+          *confined_token, WindowsCommandLineFor(request), request.cwd,
+          request.env, request.inherit_environment, stdin_handle.get(),
+          stdout_handle.get(), stderr_handle.get(), job.get());
+    }
+  } else {
+    process = LaunchChildWithoutWindow(
+        WindowsCommandLineFor(request), request.cwd, request.env,
+        request.inherit_environment, stdin_handle.get(), stdout_handle.get(),
+        stderr_handle.get());
+  }
 #else
   base::Process process = base::LaunchProcess(cmdline, options);
 #endif
@@ -513,7 +536,9 @@ ChildProcessOutcome RunChildProcessWithOutput(
   // codepath in base::LaunchProcess yet — accept the race for now and
   // log so it's diagnosable from the wild.
   bool job_assigned = false;
-  if (process.IsValid() && job.is_valid()) {
+  if (request.confinement) {
+    job_assigned = process.IsValid();
+  } else if (process.IsValid() && job.is_valid()) {
     job_assigned = AssignProcessToJob(job.get(), process.Handle());
   }
 #endif

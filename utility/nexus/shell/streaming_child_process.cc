@@ -21,6 +21,7 @@
 #include <windows.h>
 
 #include "base/win/scoped_handle.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_launch_win.h"
 #elif BUILDFLAG(IS_POSIX)
 #include <fcntl.h>
 #include <signal.h>
@@ -164,6 +165,13 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
     ChildProcessRequest request) {
   LaunchResult result;
 
+  if (request.confinement && !CanLaunchConfined(*request.confinement)) {
+    result.error_code = kConfinementUnavailableCode;
+    result.error_message =
+        "This child must be confined and no backend can confine it";
+    return result;
+  }
+
 #if !BUILDFLAG(IS_WIN)
   base::CommandLine cmdline(request.exe);
   for (const std::string& arg : request.args) {
@@ -235,8 +243,25 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
   // long-lived background MCP server. If flicker proves a problem, factor
   // child_process_runner.cc's LaunchChildWithoutWindow into a shared
   // helper and reuse it here.
-  base::Process process =
-      base::LaunchProcess(WindowsCommandLineFor(request), options);
+  base::Process process;
+  if (request.confinement) {
+    // A confined child is created inside its job, windowless; without the
+    // job it is not launched at all.
+    scoped_refptr<ConfinedToken> confined_token =
+        ConfinedTokenOf(*request.confinement);
+    base::win::ScopedHandle confined_job = CreateConfinedChildJob();
+    if (confined_job.is_valid() && confined_token) {
+      process = LaunchConfinedStdioChild(
+          *confined_token, WindowsCommandLineFor(request), request.cwd,
+          request.env, request.inherit_environment, in_child.get(),
+          out_child.get(), err_child.get(), confined_job.get());
+    }
+    if (process.IsValid()) {
+      result.job = std::move(confined_job);
+    }
+  } else {
+    process = base::LaunchProcess(WindowsCommandLineFor(request), options);
+  }
   // Child owns its dups; drop our copies of the child ends.
   in_child.Close();
   out_child.Close();
@@ -246,7 +271,7 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
   // a shell's grandchildren included — the way child_process_runner.cc does
   // for the one-shot path. Best effort: without it Kill() terminates the
   // child alone.
-  if (process.IsValid()) {
+  if (process.IsValid() && !request.confinement) {
     HANDLE raw_job = ::CreateJobObjectW(nullptr, nullptr);
     if (raw_job) {
       base::win::ScopedHandle job(raw_job);

@@ -830,7 +830,10 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
 // Exits the helper with 0 on success.
 extern "C" void CALLBACK GuardHelper(HWND, HINSTANCE, LPSTR command_line, int) {
   DWORD pid = 0;
-  const char* at = command_line;
+  const char* at = command_line ? command_line : "";
+  while (*at == ' ' || *at == '\t') {
+    ++at;
+  }
   while (*at >= '0' && *at <= '9') {
     pid = pid * 10 + static_cast<DWORD>(*at++ - '0');
   }

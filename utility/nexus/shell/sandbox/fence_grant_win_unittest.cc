@@ -53,7 +53,7 @@ size_t CountNaming(const base::FilePath& path, const base::win::Sid& sid) {
 class FenceGrantTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(scratch_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(scratch_));
     base_ = ResolvedDirectory(scratch_.GetPath());
     root_ = base_.AppendASCII("workspace");
     ASSERT_TRUE(base::CreateDirectory(root_));
@@ -228,7 +228,7 @@ TEST_F(FenceGrantTest, TheMarkerIsFixedAndNoCapability) {
 class FenceReadinessTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(scratch_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(scratch_));
     base_ = ResolvedDirectory(scratch_.GetPath());
     workspace_ = base_.AppendASCII("workspace");
     ASSERT_TRUE(base::CreateDirectory(workspace_.AppendASCII("a")));

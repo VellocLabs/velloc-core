@@ -65,7 +65,7 @@ base::FilePath FindProgram(const wchar_t* name) {
 class ConfinedFenceTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(tmp_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(tmp_));
     base_ = ResolvedDirectory(tmp_.GetPath());
     options_.lock_dir = base_.AppendASCII("locks");
     options_.lock_timeout = base::Seconds(30);

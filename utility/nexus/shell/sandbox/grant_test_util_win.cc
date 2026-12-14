@@ -179,6 +179,11 @@ bool ReorderDaclCanonically(const base::FilePath& path) {
                             &written);
 }
 
+bool CreateScratchDir(base::ScopedTempDir& dir) {
+  base::FilePath temp;
+  return base::GetTempDir(&temp) && dir.CreateUniqueTempDirUnderPath(temp);
+}
+
 std::wstring TestWorkspaceDacl() {
   return L"D:P(A;OICI;FA;;;" + CurrentUserSid().ToSddlString().value() +
          L")(A;OICI;FA;;;SY)";

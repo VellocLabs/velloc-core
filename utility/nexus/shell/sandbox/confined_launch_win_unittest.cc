@@ -515,9 +515,8 @@ TEST_F(ConfinedLaunchTest, RecordsPowerShell7NativeCapturePerShape) {
   }
 }
 
-// Records, per token shape, whether Git for Windows bash starts. Under the
-// shapes workspace-write uses it does not, which is what the backend
-// description reports; a bash that starts there fails this test.
+// Records, per token shape, whether Git for Windows bash starts. The backend
+// description lists bash as unconfinable either way.
 TEST_F(ConfinedLaunchTest, RecordsGitBashStartPerShape) {
   const base::FilePath bash = GitBash();
   if (bash.empty()) {
@@ -549,10 +548,9 @@ TEST_F(ConfinedLaunchTest, RecordsGitBashStartPerShape) {
                       shape),
             /*confined=*/true);
     const bool started = Contains(Out(outcome), "bash-marker");
+    // Recorded only: whether a confined MSYS bash starts depends on
+    // whether an unconfined MSYS process of the same user is running.
     Record("git-bash-start", shape, outcome, started);
-    if (shape == Shape::kLowIntegrityOnly || shape == Shape::kFence) {
-      EXPECT_FALSE(started) << Out(outcome);
-    }
   }
 }
 

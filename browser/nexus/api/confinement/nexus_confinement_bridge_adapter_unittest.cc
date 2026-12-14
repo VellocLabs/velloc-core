@@ -21,6 +21,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_WIN)
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "custom_browser/utility/nexus/shell/nexus_shell_service_impl.h"
 #endif
@@ -132,8 +133,12 @@ TEST_F(NexusConfinementBridgeAdapterTest, ReadinessAndPrepareCarryTheShape) {
       service_remote.InitWithNewPipeAndPassReceiver());
   NexusConfinementBridgeAdapter adapter(&delegate_, nullptr);
   adapter.SetShellServiceForTesting(std::move(service_remote));
+  // Under the user's temp directory: the built-in Administrator's
+  // `CreateUniqueTempDir` is in the system temp tree, which prepare refuses.
+  base::FilePath temp;
+  ASSERT_TRUE(base::GetTempDir(&temp));
   base::ScopedTempDir dir;
-  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  ASSERT_TRUE(dir.CreateUniqueTempDirUnderPath(temp));
   const std::string root = dir.GetPath().AsUTF8Unsafe();
 
   ASSERT_EQ(Call(adapter, "backend", base::DictValue()), "");

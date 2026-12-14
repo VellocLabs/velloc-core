@@ -134,7 +134,8 @@ ConfinementBackendInfo DescribeConfinementBackend() {
   info.available = true;
   // Reads, the network and hard-linked files are outside what it applies.
   info.enforcement = ConfinementEnforcement::kPartial;
-  // Git for Windows bash does not start at Low integrity.
+  // Git for Windows bash does not start reliably at Low integrity: it fails
+  // while an unconfined MSYS process of the same user runs.
   info.unconfinable_shells = {"bash"};
   return info;
 }

@@ -30,7 +30,7 @@ namespace {
 class SandboxUninstallTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(scratch_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(scratch_));
     base_ = ResolvedDirectory(scratch_.GetPath());
     settings_.state_dir = base_.AppendASCII("state");
     settings_.temp_root = base_.AppendASCII("temp");

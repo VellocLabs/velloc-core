@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/test/file_path_reparse_point_win.h"
 #include "base/win/sid.h"
 
@@ -60,6 +61,11 @@ std::optional<base::test::FilePathReparsePoint> CreateJunction(
 // Explorer restores: explicit denies, explicit allows, then the inherited
 // entries, each group in its stored order. False when the write fails.
 [[nodiscard]] bool ReorderDaclCanonically(const base::FilePath& path);
+
+// Makes `dir` a new directory under the user's temp directory. Unlike
+// `CreateUniqueTempDir`, it never lands in the system temp tree the built-in
+// Administrator gets, which a workspace grant refuses as too wide.
+[[nodiscard]] bool CreateScratchDir(base::ScopedTempDir& dir);
 
 // The access list every test workspace starts with: inheritable full control
 // for the user and for SYSTEM, nothing inherited from the scratch parent.

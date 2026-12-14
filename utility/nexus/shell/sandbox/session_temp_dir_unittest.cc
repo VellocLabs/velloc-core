@@ -26,7 +26,7 @@ namespace {
 class SessionTempDirTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(scratch_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(scratch_));
     base_ = ResolvedDirectory(scratch_.GetPath());
     workspace_ = base_.AppendASCII("workspace");
     ASSERT_TRUE(base::CreateDirectory(workspace_));

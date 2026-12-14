@@ -91,7 +91,7 @@ TEST(GrantRootCheckTest, CurrentUserRulesCoverTheRealDirectories) {
 class WorkspaceGrantTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(scratch_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(scratch_));
     base_ = ResolvedDirectory(scratch_.GetPath());
     workspace_ = base_.AppendASCII("Workspace");
     ASSERT_TRUE(base::CreateDirectory(workspace_));

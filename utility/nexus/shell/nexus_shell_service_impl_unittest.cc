@@ -43,6 +43,13 @@
 namespace nexus {
 namespace {
 
+// A new directory under the user's temp directory, never the system temp
+// tree the built-in Administrator gets, which a workspace grant refuses.
+[[nodiscard]] bool MakeScratchDir(base::ScopedTempDir& dir) {
+  base::FilePath temp;
+  return base::GetTempDir(&temp) && dir.CreateUniqueTempDirUnderPath(temp);
+}
+
 struct CapabilitiesSnapshot {
   std::string platform;
   mojom::ShellResolvedToolPtr default_shell;
@@ -206,7 +213,7 @@ std::string FindAllowlistedShellId(
 TEST(NexusShellServiceImplTest, ExecRunsAllowlistedShellAndReturnsStdout) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -249,7 +256,7 @@ TEST(NexusShellServiceImplTest, ExecRunsAllowlistedShellAndReturnsStdout) {
 TEST(NexusShellServiceImplTest, SpawnReturnsPartialOutputWhileRunning) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -341,7 +348,7 @@ TEST(NexusShellServiceImplTest, SpawnReturnsPartialOutputWhileRunning) {
 TEST(NexusShellServiceImplTest, KillTerminatesRunningBackgroundShellPromptly) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -488,7 +495,7 @@ class RecordingStreamClient : public mojom::NexusStreamingProcessClient {
 TEST(NexusShellServiceImplTest, StreamSpawnKillEndsALongRunningChild) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -575,7 +582,7 @@ TEST(NexusShellServiceImplTest, KillIsIdempotentOnUnknownAndCompletedShells) {
 TEST(NexusShellServiceImplTest, BackgroundShellIdsAreUniqueAcrossServiceRestarts) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   std::string first_id;
   {
@@ -685,7 +692,7 @@ TEST(NexusShellServiceImplTest, CapabilitiesReportThePtyHost) {
   PtyConsoleHost::SetTableForTesting(PtyConsoleHostTable());
   {
     base::ScopedTempDir tmp;
-    ASSERT_TRUE(tmp.CreateUniqueTempDir());
+    ASSERT_TRUE(MakeScratchDir(tmp));
     mojo::Remote<mojom::NexusShellService> remote;
     NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
     const CapabilitiesSnapshot caps = WaitForCapabilities(remote);
@@ -724,7 +731,7 @@ TEST(NexusShellServiceImplTest, CapabilitiesReportThePtyHost) {
 TEST(NexusShellServiceImplTest, StreamSpawnPtyRefusesAnOutOfRangeSize) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
 
@@ -761,7 +768,7 @@ TEST(NexusShellServiceImplTest, StreamSpawnPtyRefusesAnOutOfRangeSize) {
 TEST(NexusShellServiceImplTest, ExecRejectsNonAllowlistedCommand) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -805,7 +812,7 @@ TEST(NexusShellServiceImplTest, ExecRejectsInvalidCwd) {
 TEST(NexusShellServiceImplTest, ExecUsesDefaultShellWhenUseShellIsTrue) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -842,9 +849,9 @@ TEST(NexusShellServiceImplTest, ExecUsesDefaultShellWhenUseShellIsTrue) {
 TEST(NexusShellServiceImplTest, ExecAndStreamSpawnReprobeAToolCachedAsMissing) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir home;
-  ASSERT_TRUE(home.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(home));
   base::ScopedTempDir cwd;
-  ASSERT_TRUE(cwd.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(cwd));
   const std::string home_path = home.GetPath().AsUTF8Unsafe();
   base::ScopedEnvironmentVariableOverride home_env("HOME", home_path);
   base::ScopedEnvironmentVariableOverride userprofile_env("USERPROFILE",
@@ -921,7 +928,7 @@ TEST(NexusShellServiceImplTest, GetCapabilitiesReprobesMissingToolsAtMostOncePer
   base::test::TaskEnvironment task_environment(
       base::test::TaskEnvironment::TimeSource::MOCK_TIME);
   base::ScopedTempDir home;
-  ASSERT_TRUE(home.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(home));
   const std::string home_path = home.GetPath().AsUTF8Unsafe();
   base::ScopedEnvironmentVariableOverride home_env("HOME", home_path);
   base::ScopedEnvironmentVariableOverride userprofile_env("USERPROFILE",
@@ -969,9 +976,9 @@ TEST(NexusShellServiceImplTest, GetCapabilitiesReprobesMissingToolsAtMostOncePer
 TEST(NexusShellServiceImplTest, ExecDoesNotWaitForTheVersionProbe) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir home;
-  ASSERT_TRUE(home.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(home));
   base::ScopedTempDir cwd;
-  ASSERT_TRUE(cwd.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(cwd));
   const std::string home_path = home.GetPath().AsUTF8Unsafe();
   base::ScopedEnvironmentVariableOverride home_env("HOME", home_path);
   base::ScopedEnvironmentVariableOverride userprofile_env("USERPROFILE",
@@ -1016,8 +1023,8 @@ namespace {
 class WrapperHost {
  public:
   WrapperHost() {
-    CHECK(home_.CreateUniqueTempDir());
-    CHECK(cwd_.CreateUniqueTempDir());
+    CHECK(MakeScratchDir(home_));
+    CHECK(MakeScratchDir(cwd_));
     const std::string home_path = home_.GetPath().AsUTF8Unsafe();
     home_env_.emplace("HOME", home_path);
     userprofile_env_.emplace("USERPROFILE", home_path);
@@ -1447,7 +1454,7 @@ TEST(NexusShellServiceImplTest, ConfinementBackendDescribesEveryShape) {
 TEST(NexusShellServiceImplTest, AFencedCallSeesAReorderAfterItRan) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
   service.SetLocalLowDirForTesting(base::FilePath());
@@ -1475,7 +1482,7 @@ TEST(NexusShellServiceImplTest, AFencedCallSeesAReorderAfterItRan) {
 TEST(NexusShellServiceImplTest, ExecRefusesAShapeTheRootIsNotPreparedFor) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
   // No test touches the real LocalLow.
@@ -1542,7 +1549,7 @@ TEST(NexusShellServiceImplTest, ExecRefusesAShapeTheRootIsNotPreparedFor) {
 TEST(NexusShellServiceImplTest, WorkspacePrepareReadinessAndRevoke) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -1570,9 +1577,9 @@ TEST(NexusShellServiceImplTest, WorkspacePrepareReadinessAndRevoke) {
 TEST(NexusShellServiceImplTest, WorkspaceRefusesASecondOperationOnOneRoot) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir root;
-  ASSERT_TRUE(root.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(root));
   base::ScopedTempDir other;
-  ASSERT_TRUE(other.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(other));
 
   mojo::Remote<mojom::NexusShellService> remote;
   base::WaitableEvent started;
@@ -1678,7 +1685,7 @@ void RunCancel(mojo::Remote<mojom::NexusShellService>& remote,
 TEST(NexusShellServiceImplTest, CancelAfterTheWalkStillUndoesThePrepare) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir root;
-  ASSERT_TRUE(root.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(root));
   ASSERT_TRUE(base::WriteFile(root.GetPath().AppendASCII("a.txt"), "a"));
 
   mojo::Remote<mojom::NexusShellService> remote;
@@ -1726,7 +1733,7 @@ TEST(NexusShellServiceImplTest, CancelAfterTheWalkStillUndoesThePrepare) {
 TEST(NexusShellServiceImplTest, CancelKeepsAnEarlierPreparation) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir root;
-  ASSERT_TRUE(root.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(root));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -1770,7 +1777,7 @@ TEST(NexusShellServiceImplTest, CancelKeepsAnEarlierPreparation) {
 TEST(NexusShellServiceImplTest, WorkspaceProgressIsThrottledByTime) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir root;
-  ASSERT_TRUE(root.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(root));
   constexpr int kDirectories = 20;
   constexpr int kFilesPerDirectory = 150;
   for (int d = 0; d < kDirectories; ++d) {
@@ -1817,7 +1824,7 @@ TEST(NexusShellServiceImplTest, WorkspaceProgressIsThrottledByTime) {
 TEST(NexusShellServiceImplTest, ExecRefusesAnUnpreparedWorkspace) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -1835,7 +1842,7 @@ TEST(NexusShellServiceImplTest, ExecRefusesAnUnpreparedWorkspace) {
 TEST(NexusShellServiceImplTest, ExecRefusesReadOnlyAndAnEmptySession) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -1861,7 +1868,7 @@ TEST(NexusShellServiceImplTest, ExecRefusesReadOnlyAndAnEmptySession) {
 TEST(NexusShellServiceImplTest, ExecRunsAtLevelNoneWithoutConfinement) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
@@ -1883,7 +1890,7 @@ TEST(NexusShellServiceImplTest, ExecRunsAtLevelNoneWithoutConfinement) {
 TEST(NexusShellServiceImplTest, ExecRunsConfinedInAPreparedWorkspace) {
   base::test::TaskEnvironment task_environment;
   base::ScopedTempDir tmp;
-  ASSERT_TRUE(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(MakeScratchDir(tmp));
 
   mojo::Remote<mojom::NexusShellService> remote;
   NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());

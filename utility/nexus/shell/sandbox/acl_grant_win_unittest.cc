@@ -60,7 +60,7 @@ Snapshot Capture(const base::FilePath& path) {
 class AclGrantTest : public testing::Test {
  protected:
   void SetUp() override {
-    ASSERT_TRUE(scratch_.CreateUniqueTempDir());
+    ASSERT_TRUE(CreateScratchDir(scratch_));
     const base::FilePath base = ResolvedDirectory(scratch_.GetPath());
     root_ = base.AppendASCII("workspace");
     sub_dir_ = root_.AppendASCII("sub");

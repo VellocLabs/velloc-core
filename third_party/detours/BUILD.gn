@@ -37,24 +37,8 @@ source_set("detours") {
 }
 
 config("detours_warnings") {
-  cflags = [
-    "-Wno-unused-parameter",
-    "-Wno-unused-variable",
-    "-Wno-unused-function",
-    "-Wno-sign-compare",
-    "-Wno-missing-field-initializers",
-    "-Wno-microsoft-goto",
-    "-Wno-unused-but-set-variable",
-    "-Wno-invalid-noreturn",
-    "-Wno-unreachable-code",
-    "-Wno-implicit-fallthrough",
-    "-Wno-shadow",
-    "-Wno-cast-function-type-mismatch",
-    "-Wno-nonportable-include-path",
-    "-Wno-pragma-pack",
-    "-Wno-unknown-pragmas",
-    "-Wno-deprecated-declarations",
-  ]
+  # Vendored code, kept unmodified.
+  cflags = [ "-Wno-everything" ]
 }
 
 config("detours_public") {

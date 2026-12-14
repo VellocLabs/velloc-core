@@ -840,17 +840,22 @@ extern "C" void CALLBACK GuardHelper(HWND, HINSTANCE, LPSTR command_line, int) {
   while (*at == ' ') {
     ++at;
   }
+  // Exit codes: 9001 no pid, 9002 bad configuration, 9100+error opening the
+  // process, 9500+error updating it.
   static wchar_t config[kConfigChars];
-  if (!pid || !spike_hook_guard::DecodeHex(at, config, kConfigChars)) {
-    ::ExitProcess(ERROR_INVALID_PARAMETER);
+  if (!pid) {
+    ::ExitProcess(9001);
+  }
+  if (!spike_hook_guard::DecodeHex(at, config, kConfigChars)) {
+    ::ExitProcess(9002);
   }
   HANDLE process = ::OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
   if (!process) {
-    ::ExitProcess(::GetLastError());
+    ::ExitProcess(9100 + (::GetLastError() % 400));
   }
   const bool ok =
       spike_hook_guard::UpdateSameBitness(process, g_dll_path, config);
-  const DWORD error = ok ? 0 : (::GetLastError() ? ::GetLastError() : 1);
+  const DWORD error = ok ? 0 : 9500 + (::GetLastError() % 400);
   ::CloseHandle(process);
   ::ExitProcess(error);
 }

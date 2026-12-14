@@ -454,6 +454,9 @@ if (is_win) {
     ]
     deps = [ "//custom_browser/third_party/detours" ]
     no_default_deps = true
+
+    # Detours calls the static CRT through headers that declare it dllimport.
+    ldflags = [ "/IGNORE:4217" ]
     configs -= _spike_hook_guard_configs_removed
     configs -= [ "//build/config:shared_library_config" ]
     configs += [ "//build/config/win:static_crt" ]
@@ -483,6 +486,9 @@ if (is_win) {
     ]
     deps = [ "//custom_browser/third_party/detours" ]
     no_default_deps = true
+
+    # Detours calls the static CRT through headers that declare it dllimport.
+    ldflags = [ "/IGNORE:4217" ]
     configs -= _spike_hook_guard_configs_removed
     configs += [ "//build/config/win:static_crt" ]
   }

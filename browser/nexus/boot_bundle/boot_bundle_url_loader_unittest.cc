@@ -12,6 +12,7 @@
 
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
 #include "custom_browser/browser/nexus/boot_bundle/boot_bundle_index.h"
 #include "custom_browser/browser/nexus/boot_bundle/boot_bundle_store.h"
@@ -26,6 +27,7 @@
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
+#include "services/network/public/mojom/fetch_api.mojom.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -45,7 +47,8 @@ constexpr int64_t kBuildTimeMs = 1758774728561;
 
 // Stands in for the network-side factory: a request carrying
 // LOAD_ONLY_FROM_CACHE answers from `cached` or fails with ERR_CACHE_MISS;
-// any other request answers "network".
+// any other request fails with `network_error` when set, else answers
+// "network" with `network_status`.
 class FakeTargetFactory : public network::mojom::URLLoaderFactory {
  public:
   void CreateLoaderAndStart(
@@ -65,7 +68,12 @@ class FakeTargetFactory : public network::mojom::URLLoaderFactory {
           network::URLLoaderCompletionStatus(net::ERR_CACHE_MISS));
       return;
     }
-    Respond(remote, cache_only ? "cached" : "network");
+    if (!cache_only && network_error != net::OK) {
+      remote->OnComplete(network::URLLoaderCompletionStatus(network_error));
+      return;
+    }
+    Respond(remote, cache_only ? "cached" : "network",
+            cache_only ? 200 : network_status);
   }
 
   void Clone(mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver)
@@ -81,13 +89,17 @@ class FakeTargetFactory : public network::mojom::URLLoaderFactory {
 
   std::set<std::string> cached;
   std::vector<int> load_flags;
+  int network_error = net::OK;
+  int network_status = 200;
 
  private:
   static void Respond(mojo::Remote<network::mojom::URLLoaderClient>& client,
-                      const std::string& body) {
+                      const std::string& body,
+                      int status) {
     auto head = network::mojom::URLResponseHead::New();
     head->headers = base::MakeRefCounted<net::HttpResponseHeaders>(
-        net::HttpUtil::AssembleRawHeaders("HTTP/1.1 200 OK\n\n"));
+        net::HttpUtil::AssembleRawHeaders(
+            "HTTP/1.1 " + base::NumberToString(status) + " X\n\n"));
     mojo::ScopedDataPipeProducerHandle producer;
     mojo::ScopedDataPipeConsumerHandle consumer;
     ASSERT_EQ(mojo::CreateDataPipe(body.size(), producer, consumer),
@@ -125,15 +137,20 @@ class BootBundleURLLoaderTest : public testing::Test {
 
   struct Result {
     int error = net::ERR_FAILED;
+    int status = 0;
     std::string body;
     base::Time response_time;
   };
 
-  Result Fetch(const char* url, int load_flags = 0) {
+  Result Fetch(const char* url,
+               int load_flags = 0,
+               network::mojom::RequestMode mode =
+                   network::mojom::RequestMode::kNoCors) {
     network::ResourceRequest request;
     request.url = GURL(url);
     request.method = "GET";
     request.load_flags = load_flags;
+    request.mode = mode;
     network::TestURLLoaderClient client;
     mojo::Remote<network::mojom::URLLoader> loader;
     factory_->CreateLoaderAndStart(
@@ -145,6 +162,9 @@ class BootBundleURLLoaderTest : public testing::Test {
     result.error = client.completion_status().error_code;
     if (client.response_head()) {
       result.response_time = client.response_head()->response_time;
+      if (client.response_head()->headers) {
+        result.status = client.response_head()->headers->response_code();
+      }
     }
     if (client.response_body()) {
       mojo::BlockingCopyToString(client.response_body_release(),
@@ -227,6 +247,76 @@ TEST_F(BootBundleURLLoaderTest, ReloadOfAMutableUrlGoesToTheNetwork) {
     ASSERT_EQ(target_.load_flags.size(), 1u);
     EXPECT_EQ(target_.load_flags[0], flags);
   }
+}
+
+constexpr network::mojom::RequestMode kNavigate =
+    network::mojom::RequestMode::kNavigate;
+
+TEST_F(BootBundleURLLoaderTest, FailedPageReloadIsServedFromTheBundle) {
+  for (int flags : {net::LOAD_VALIDATE_CACHE, net::LOAD_BYPASS_CACHE}) {
+    target_.network_error = net::ERR_NAME_NOT_RESOLVED;
+    target_.load_flags.clear();
+    Result offline = Fetch(kGuestUrl, flags, kNavigate);
+    EXPECT_EQ(offline.error, net::OK);
+    EXPECT_EQ(offline.status, 200);
+    EXPECT_EQ(offline.body, "<html>ok");
+    // The network was asked first, with the reload's own flags.
+    ASSERT_EQ(target_.load_flags.size(), 1u);
+    EXPECT_EQ(target_.load_flags[0], flags);
+
+    target_.network_error = net::OK;
+    for (int status : {404, 503}) {
+      target_.network_status = status;
+      Result answered = Fetch(kGuestUrl, flags, kNavigate);
+      EXPECT_EQ(answered.status, 200) << status;
+      EXPECT_EQ(answered.body, "<html>ok") << status;
+    }
+    target_.network_status = 200;
+  }
+}
+
+TEST_F(BootBundleURLLoaderTest, FailedReloadUnreadableBundleAsksAgain) {
+  ASSERT_TRUE(base::DeleteFile(data_path_));
+  target_.network_status = 404;
+  Result result = Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE, kNavigate);
+  EXPECT_EQ(result.status, 404);
+  EXPECT_EQ(result.body, "network");
+  ASSERT_EQ(target_.load_flags.size(), 2u);
+  EXPECT_EQ(target_.load_flags[1], net::LOAD_VALIDATE_CACHE);
+}
+
+TEST_F(BootBundleURLLoaderTest, PageReloadPassesOnOtherNetworkAnswers) {
+  EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE, kNavigate).body,
+            "network");
+  target_.network_status = 403;
+  Result forbidden = Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE, kNavigate);
+  EXPECT_EQ(forbidden.status, 403);
+  EXPECT_EQ(forbidden.body, "network");
+  target_.network_status = 200;
+  target_.network_error = net::ERR_ABORTED;
+  EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE, kNavigate).error,
+            net::ERR_ABORTED);
+  target_.network_error = net::ERR_CERT_AUTHORITY_INVALID;
+  EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE, kNavigate).error,
+            net::ERR_CERT_AUTHORITY_INVALID);
+  target_.network_error = net::ERR_BLOCKED_BY_CLIENT;
+  EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE, kNavigate).error,
+            net::ERR_BLOCKED_BY_CLIENT);
+}
+
+TEST_F(BootBundleURLLoaderTest, ScriptReloadNeverFallsBack) {
+  target_.network_error = net::ERR_NAME_NOT_RESOLVED;
+  EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_VALIDATE_CACHE).error,
+            net::ERR_NAME_NOT_RESOLVED);
+  target_.network_error = net::OK;
+  target_.network_status = 404;
+  EXPECT_EQ(Fetch(kGuestUrl, net::LOAD_BYPASS_CACHE).status, 404);
+}
+
+TEST_F(BootBundleURLLoaderTest, FailedReloadOfAnUnbundledUrlIsPassedOn) {
+  target_.network_error = net::ERR_NAME_NOT_RESOLVED;
+  EXPECT_EQ(Fetch(kOtherUrl, net::LOAD_VALIDATE_CACHE, kNavigate).error,
+            net::ERR_NAME_NOT_RESOLVED);
 }
 
 TEST_F(BootBundleURLLoaderTest, ForceCacheMissIsServedFromTheBundle) {

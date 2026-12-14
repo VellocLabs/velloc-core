@@ -33,7 +33,10 @@ class BootBundleStore;
 // request passes through, including no-cache and reload requests for any
 // other URL (the background updater's manifest and HTML checks),
 // only-if-cached and no-store requests, and every URL the bundle lacks, so a
-// new build still fills the HTTP cache from the network.
+// new build still fills the HTTP cache from the network. A page reload (a
+// navigation) of a bundled URL a deploy can change that fails with a network
+// error, or answers 404 or a 5xx, is answered from the bundle instead; a
+// cancel, a certificate error and a client block are passed on.
 
 // True when the bundle may answer `request`.
 bool ShouldTryBootBundle(const BootBundleStore& store,

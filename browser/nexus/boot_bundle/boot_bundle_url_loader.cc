@@ -73,6 +73,36 @@ const BootBundleEntry* EntryFor(const BootBundleIndex& index,
                            : index.Lookup(request.url);
 }
 
+// A page reload (a navigation) of a bundled URL a deploy can change: it goes
+// to the network, and the bundle answers only when the network fails (F-33).
+// A script's no-cache fetch, such as the updater's check, never falls back.
+const BootBundleEntry* ReloadFallbackEntryFor(
+    const BootBundleIndex& index,
+    const network::ResourceRequest& request) {
+  if (request.method != net::HttpRequestHeaders::kGetMethod ||
+      (request.load_flags & kNoBundleFlags) != 0 || !IsReload(request) ||
+      request.mode != network::mojom::RequestMode::kNavigate) {
+    return nullptr;
+  }
+  return index.Lookup(request.url);
+}
+
+// A network error the reload fallback replaces. Security: a certificate error
+// or a request a client blocked is passed on, so its warning still shows.
+bool IsFallbackError(int error) {
+  return error != net::OK && error != net::ERR_ABORTED &&
+         error != net::ERR_BLOCKED_BY_CLIENT && !net::IsCertificateError(error);
+}
+
+// A network answer the reload fallback replaces: not found or a server error.
+bool IsFallbackStatus(const network::mojom::URLResponseHead& head) {
+  if (!head.headers) {
+    return false;
+  }
+  const int code = head.headers->response_code();
+  return code == 404 || code >= 500;
+}
+
 constexpr int kCacheOnlyFlags =
     net::LOAD_ONLY_FROM_CACHE | net::LOAD_SKIP_CACHE_VALIDATION;
 
@@ -109,7 +139,8 @@ network::mojom::URLResponseHeadPtr MakeBundleHead(
 }
 
 // Serves one request: the HTTP cache first, then the bundle, then the
-// network. Owned by its URLLoader pipe.
+// network; a reload of a URL a deploy can change, the network first and the
+// bundle when it fails. Owned by its URLLoader pipe.
 class BootBundleURLLoader : public network::mojom::URLLoader,
                             public network::mojom::URLLoaderClient {
  public:
@@ -130,7 +161,13 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
         target_(std::move(target)) {
     if (IsReload(request_)) {
       cache_attempt_ = false;
-      ServeFromBundle();
+      const BootBundleIndex* index = store_->index();
+      if (index && EntryFor(*index, request_)) {
+        ServeFromBundle();
+        return;
+      }
+      reload_fallback_ = index && ReloadFallbackEntryFor(*index, request_);
+      Start(request_);
       return;
     }
     network::ResourceRequest cache_only = request_;
@@ -168,6 +205,11 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
       network::mojom::URLResponseHeadPtr head,
       mojo::ScopedDataPipeConsumerHandle body,
       std::optional<mojo_base::BigBuffer> cached_metadata) override {
+    if (reload_fallback_ && IsFallbackStatus(*head)) {
+      FallBackToBundle();
+      return;
+    }
+    reload_fallback_ = false;
     responded_ = true;
     client_->OnReceiveResponse(std::move(head), std::move(body),
                                std::move(cached_metadata));
@@ -175,6 +217,7 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
 
   void OnReceiveRedirect(const net::RedirectInfo& redirect_info,
                          network::mojom::URLResponseHeadPtr head) override {
+    reload_fallback_ = false;
     responded_ = true;
     client_->OnReceiveRedirect(redirect_info, std::move(head));
   }
@@ -196,6 +239,10 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
       cache_attempt_ = false;
       Detach();
       ServeFromBundle();
+      return;
+    }
+    if (reload_fallback_ && !responded_ && IsFallbackError(status.error_code)) {
+      FallBackToBundle();
       return;
     }
     Detach();
@@ -230,9 +277,28 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
       Start(request_);
       return;
     }
-    store_->Read(*entry, base::BindOnce(&BootBundleURLLoader::OnBundleRead,
-                                        weak_factory_.GetWeakPtr(), *entry,
-                                        index->build_time()));
+    Read(*entry, index->build_time());
+  }
+
+  // The network failed a reload: the bundle answers instead. If it cannot,
+  // the request goes to the network once more and that result is passed on.
+  void FallBackToBundle() {
+    reload_fallback_ = false;
+    Detach();
+    const BootBundleIndex* index = store_->index();
+    const BootBundleEntry* entry =
+        index ? ReloadFallbackEntryFor(*index, request_) : nullptr;
+    if (!entry) {
+      Start(request_);
+      return;
+    }
+    Read(*entry, index->build_time());
+  }
+
+  void Read(const BootBundleEntry& entry, base::Time build_time) {
+    store_->Read(entry, base::BindOnce(&BootBundleURLLoader::OnBundleRead,
+                                       weak_factory_.GetWeakPtr(), entry,
+                                       build_time));
   }
 
   void OnBundleRead(BootBundleEntry entry,
@@ -274,6 +340,8 @@ class BootBundleURLLoader : public network::mojom::URLLoader,
   mojo::Remote<network::mojom::URLLoader> target_loader_;
   mojo::Receiver<network::mojom::URLLoaderClient> client_receiver_{this};
   bool cache_attempt_ = true;
+  // A reload sent to the network whose failure the bundle answers.
+  bool reload_fallback_ = false;
   bool responded_ = false;
   base::WeakPtrFactory<BootBundleURLLoader> weak_factory_{this};
 };
@@ -333,7 +401,8 @@ class BootBundleURLLoaderFactory
 bool ShouldTryBootBundle(const BootBundleStore& store,
                          const network::ResourceRequest& request) {
   const BootBundleIndex* index = store.index();
-  return index && EntryFor(*index, request) != nullptr;
+  return index && (EntryFor(*index, request) != nullptr ||
+                   ReloadFallbackEntryFor(*index, request) != nullptr);
 }
 
 void CreateBootBundleURLLoaderFactory(

@@ -24,7 +24,7 @@ using NtQueryInformationProcessFn = LONG(NTAPI*)(HANDLE,
 
 // True when |process| runs under WOW64 (a 32-bit image on x64).
 inline bool IsWow64Process32(HANDLE process) {
-  static NtQueryInformationProcessFn query =
+  const NtQueryInformationProcessFn query =
       reinterpret_cast<NtQueryInformationProcessFn>(::GetProcAddress(
           ::GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
   ULONG_PTR peb32 = 0;

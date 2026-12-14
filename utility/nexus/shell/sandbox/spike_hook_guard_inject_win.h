@@ -10,7 +10,7 @@
 // before any of the child's code runs, and the configuration is copied in as
 // a Detours payload. Other bitness: a rundll32 of the child's bitness loads
 // the twin guard DLL (spike_hook_guard32.dll / spike_hook_guard64.dll, next
-// to this one) and runs its ordinal-1 export, which does the same from the
+// to this one) and runs its GuardHelper export, which does the same from the
 // child's side.
 
 #ifndef CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_SPIKE_HOOK_GUARD_INJECT_WIN_H_
@@ -104,7 +104,7 @@ using CreateHelperFn = BOOL (*)(const wchar_t* application,
                                 wchar_t* command_line,
                                 PROCESS_INFORMATION* info);
 
-// Other bitness: runs "rundll32 <twin dll>,#1 <pid> <hex config>" of the
+// Other bitness: runs "rundll32 <twin dll>,GuardHelper <pid> <hex config>" of the
 // child's bitness and waits for it.
 inline bool UpdateViaHelper(DWORD pid,
                             bool child_is_32,
@@ -141,7 +141,7 @@ inline bool UpdateViaHelper(DWORD pid,
   };
   put(L"rundll32.exe \"");
   put(twin);
-  put(L"\",#1 ");
+  put(L"\",GuardHelper ");
   Text pid_text;
   pid_text.Dec(pid);
   put(pid_text.get());

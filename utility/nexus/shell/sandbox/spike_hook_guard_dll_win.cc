@@ -851,7 +851,27 @@ extern "C" void CALLBACK GuardHelper(HWND, HINSTANCE, LPSTR command_line, int) {
   }
   HANDLE process = ::OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
   if (!process) {
-    ::ExitProcess(9100 + (::GetLastError() % 400));
+    const DWORD open_error = ::GetLastError();
+    Text note;
+    note.Add(L"HELPER open failed pid=").Dec(pid).Add(L" error=").Dec(
+        open_error).Add(L" line=");
+    for (const char* c = command_line; c && *c && note.length() < 300; ++c) {
+      const wchar_t one[2] = {static_cast<wchar_t>(*c), 0};
+      note.Add(one);
+    }
+    note.Add(L"\r\n");
+    wchar_t path[MAX_PATH + 16];
+    const DWORD length = ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+    (void)length;
+    CopyChars(path, g_dll_path, spike_hook_guard::Length(g_dll_path) + 1);
+    CopyChars(path + spike_hook_guard::Length(path), L".helper.log", 12);
+    HANDLE file = ::CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                                OPEN_ALWAYS, 0, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+      note.WriteTo(file);
+      ::CloseHandle(file);
+    }
+    ::ExitProcess(9100 + (open_error % 400));
   }
   const bool ok =
       spike_hook_guard::UpdateSameBitness(process, g_dll_path, config);

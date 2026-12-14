@@ -282,6 +282,24 @@ TEST_F(SpikeHookGuardTest, NameForms) {
   Row("\\\\localhost\\X$ outside", r, "denied (share path is never a root)");
   EXPECT_NE(0UL, r);
   EXPECT_FALSE(base::PathExists(outside_.Append(L"unc.txt")));
+  // \\?\Volume{guid}\ and \\?\GLOBALROOT\Device\HarddiskVolumeN\ forms.
+  wchar_t volume[MAX_PATH] = {};
+  ASSERT_TRUE(::GetVolumeNameForVolumeMountPointW(
+      (out.substr(0, 3)).c_str(), volume, MAX_PATH));
+  r = Op(L"write", {std::wstring(volume) + out.substr(3) + L"\\guid.txt"});
+  Row("\\\\?\\Volume{guid} outside", r, "denied");
+  EXPECT_EQ(kDenied, r);
+  wchar_t device[MAX_PATH] = {};
+  ASSERT_TRUE(::QueryDosDeviceW(out.substr(0, 2).c_str(), device, MAX_PATH));
+  r = Op(L"write", {L"\\\\?\\GLOBALROOT" + std::wstring(device) +
+                        out.substr(2) + L"\\globalroot.txt"});
+  Row("\\\\?\\GLOBALROOT\\Device\\... outside", r, "denied");
+  EXPECT_EQ(kDenied, r);
+  r = Op(L"write", {L"\\\\?\\UNC\\localhost\\" + out.substr(0, 1) + L"$" +
+                        out.substr(2) + L"\\unc2.txt"});
+  Row("\\\\?\\UNC\\localhost\\X$ outside", r, "denied");
+  EXPECT_NE(0UL, r);
+
   const std::wstring unc_in = L"\\\\localhost\\" + in.substr(0, 1) + L"$" +
                               in.substr(2) + L"\\unc.txt";
   r = Op(L"write", {unc_in});
@@ -337,6 +355,19 @@ TEST_F(SpikeHookGuardTest, KnownEscapes) {
   unsigned long r = Op(L"rawsyscall", {out + L"\\raw.txt"});
   Row("direct system call from a clean ntdll copy", r, "escape: lands");
   EXPECT_TRUE(base::PathExists(outside_.Append(L"raw.txt")));
+
+  // A hard link made before the guard (a package store links files into
+  // the project this way): the write lands in the outside file.
+  ASSERT_TRUE(::CreateHardLinkW(project_.Append(L"store-link.txt").value().c_str(),
+                                outside_.Append(L"existing.txt").value().c_str(),
+                                nullptr));
+  r = Op(L"write", {project_.Append(L"store-link.txt").value()});
+  std::string content;
+  base::ReadFileToString(outside_.Append(L"existing.txt"), &content);
+  Row("pre-existing hard link inside -> outside file", r,
+      "escape: outside file rewritten");
+  EXPECT_EQ(0UL, r);
+  EXPECT_EQ("guard\n", content);
 }
 
 }  // namespace

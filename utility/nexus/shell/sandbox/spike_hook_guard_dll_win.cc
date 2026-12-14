@@ -3,15 +3,13 @@
 // which can be found in the LICENSE file.
 
 // Spike, not for landing: a hook DLL that refuses file writes outside an
-// allow-list of roots in the process it is loaded into, and loads itself into
-// every child that process creates. It guards against accidents, not against
-// a program that means to escape.
+// allow-list of roots in the process it is loaded into, and puts itself into
+// every child that process creates (its 32-bit twin into 32-bit children).
+// It guards against accidents, not against a program that means to escape.
 //
-// Configuration, read from the environment at load:
-//   VELLOC_GUARD_ROOTS    allowed roots, separated by ';'
-//   VELLOC_GUARD_LOG      file each decision line is appended to
-//   VELLOC_GUARD_VERBOSE  "1": also log allowed writes and unresolved names
-//   VELLOC_GUARD_WOW64    "deny": refuse to start 32-bit children
+// Hooks are attached with Detours. The configuration arrives as a Detours
+// payload written by the parent ("roots=a;b\nlog=path\nverbose=1\n"); with
+// no payload the DLL stays inert, which is how the rundll32 helper loads it.
 //
 // A write is an open asking for a write, delete or security right, any
 // create disposition other than FILE_OPEN, or delete-on-close; plus the
@@ -30,7 +28,6 @@
 
 namespace {
 
-using spike_hook_guard::CopyBytes;
 using spike_hook_guard::CopyChars;
 using spike_hook_guard::Text;
 
@@ -87,6 +84,7 @@ constexpr ULONG kFileRenameInformationEx = 65;
 constexpr ULONG kFileLinkInformationEx = 72;
 constexpr ULONG kFileFsDeviceInformation = 4;
 constexpr ULONG kThreadCreateSuspended = 1;
+constexpr size_t kConfigChars = 16384;
 
 constexpr ACCESS_MASK kWriteAccess =
     FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
@@ -128,7 +126,7 @@ wchar_t g_log_path[1024];
 wchar_t g_dll_path[1024];
 wchar_t g_exe_name[MAX_PATH];
 bool g_verbose;
-bool g_wow64_deny;
+wchar_t g_config[kConfigChars];
 
 thread_local int t_depth;
 
@@ -607,6 +605,16 @@ NTSTATUS NTAPI HookNtSetInformationFile(HANDLE handle,
   return g_set_information_file(handle, io, information, length, info_class);
 }
 
+// Starts the rundll32 helper. Called with the hooks bypassed on this thread.
+BOOL CreateHelper(const wchar_t* application,
+                  wchar_t* command_line,
+                  PROCESS_INFORMATION* info) {
+  STARTUPINFOW startup = {};
+  startup.cb = sizeof(startup);
+  return ::CreateProcessW(application, command_line, nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, nullptr, &startup, info);
+}
+
 NTSTATUS NTAPI HookNtCreateUserProcess(PHANDLE process,
                                        PHANDLE thread,
                                        ACCESS_MASK process_access,
@@ -634,21 +642,22 @@ NTSTATUS NTAPI HookNtCreateUserProcess(PHANDLE process,
   }
   Reentry reentry;
   bool refuse = false;
-  if (spike_hook_guard::IsWow64Process32(*process)) {
-    Log(Text()
-            .Add(L"WOW64-CHILD pid=")
-            .Dec(::GetProcessId(*process))
-            .Add(g_wow64_deny ? L" refused" : L" unguarded"));
-    refuse = g_wow64_deny;
-  } else if (!spike_hook_guard::InjectGuard(*process, *thread, g_dll_path)) {
+  if (!spike_hook_guard::GuardChild(*process, g_dll_path, g_config,
+                                    &CreateHelper)) {
     Log(Text()
             .Add(L"INJECT-FAIL pid=")
             .Dec(::GetProcessId(*process))
+            .Add(spike_hook_guard::IsProcess32(*process) ? L" 32-bit"
+                                                         : L" 64-bit")
             .Add(L" error=")
             .Dec(::GetLastError()));
     refuse = true;
   } else if (g_verbose) {
-    Log(Text().Add(L"CHILD pid=").Dec(::GetProcessId(*process)));
+    Log(Text()
+            .Add(L"CHILD pid=")
+            .Dec(::GetProcessId(*process))
+            .Add(spike_hook_guard::IsProcess32(*process) ? L" 32-bit"
+                                                         : L" 64-bit"));
   }
   if (refuse) {
     ::TerminateProcess(*process, ERROR_ACCESS_DENIED);
@@ -664,20 +673,54 @@ NTSTATUS NTAPI HookNtCreateUserProcess(PHANDLE process,
   return status;
 }
 
-void ReadConfig() {
-  wchar_t value[8192];
-  constexpr DWORD kValueChars = sizeof(value) / sizeof(value[0]);
-  constexpr DWORD kLogChars = sizeof(g_log_path) / sizeof(g_log_path[0]);
-  if (::GetEnvironmentVariableW(L"VELLOC_GUARD_LOG", g_log_path, kLogChars) ==
-      0) {
+// Copies the value of "<key>=" from the configuration into |out|.
+bool ConfigValue(const wchar_t* key, wchar_t* out, size_t capacity) {
+  const size_t key_length = spike_hook_guard::Length(key);
+  const wchar_t* line = g_config;
+  while (*line) {
+    const wchar_t* end = line;
+    while (*end && *end != L'\n') {
+      ++end;
+    }
+    if (static_cast<size_t>(end - line) > key_length &&
+        line[key_length] == L'=' &&
+        ::CompareStringOrdinal(line, static_cast<int>(key_length), key,
+                               static_cast<int>(key_length),
+                               FALSE) == CSTR_EQUAL) {
+      const size_t value_length = end - line - key_length - 1;
+      if (value_length >= capacity) {
+        return false;
+      }
+      CopyChars(out, line + key_length + 1, value_length);
+      out[value_length] = 0;
+      return true;
+    }
+    line = *end ? end + 1 : end;
+  }
+  return false;
+}
+
+// Reads the payload the parent copied in. False when there is none.
+bool ReadConfig() {
+  DWORD bytes = 0;
+  const wchar_t* payload = static_cast<const wchar_t*>(
+      ::DetourFindPayloadEx(spike_hook_guard::kConfigGuid, &bytes));
+  if (!payload || bytes < sizeof(wchar_t)) {
+    return false;
+  }
+  size_t chars = bytes / sizeof(wchar_t);
+  if (chars >= kConfigChars) {
+    chars = kConfigChars - 1;
+  }
+  CopyChars(g_config, payload, chars);
+  g_config[chars] = 0;
+
+  if (!ConfigValue(L"log", g_log_path,
+                   sizeof(g_log_path) / sizeof(g_log_path[0]))) {
     g_log_path[0] = 0;
   }
-  g_verbose = ::GetEnvironmentVariableW(L"VELLOC_GUARD_VERBOSE", value,
-                                        kValueChars) > 0 &&
-              value[0] == L'1';
-  g_wow64_deny = ::GetEnvironmentVariableW(L"VELLOC_GUARD_WOW64", value,
-                                           kValueChars) > 0 &&
-                 spike_hook_guard::Equal(value, L"deny");
+  wchar_t flag[8];
+  g_verbose = ConfigValue(L"verbose", flag, 8) && flag[0] == L'1';
   wchar_t exe[MAX_PATH] = {};
   const DWORD exe_length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
   DWORD start = exe_length;
@@ -687,13 +730,13 @@ void ReadConfig() {
   CopyChars(g_exe_name, exe + start, exe_length - start);
   g_exe_name[exe_length - start] = 0;
 
-  const DWORD length =
-      ::GetEnvironmentVariableW(L"VELLOC_GUARD_ROOTS", value, kValueChars);
-  if (length == 0 || length >= kValueChars) {
-    return;
+  wchar_t value[8192];
+  if (!ConfigValue(L"roots", value, 8192)) {
+    return true;
   }
-  DWORD begin = 0;
-  for (DWORD i = 0; i <= length && g_root_count < kMaxRoots; ++i) {
+  const size_t length = spike_hook_guard::Length(value);
+  size_t begin = 0;
+  for (size_t i = 0; i <= length && g_root_count < kMaxRoots; ++i) {
     if (i < length && value[i] != L';') {
       continue;
     }
@@ -722,89 +765,48 @@ void ReadConfig() {
     }
     g_root_lengths[g_root_count++] = final_length;
   }
+  return true;
 }
 
 void Install(HMODULE self) {
   ::GetModuleFileNameW(self, g_dll_path,
                        sizeof(g_dll_path) / sizeof(g_dll_path[0]));
-  ReadConfig();
+  ::DetourRestoreAfterWith();
+  if (!ReadConfig()) {
+    return;
+  }
   HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
   g_query_volume = reinterpret_cast<NtQueryVolumeInformationFileFn>(
       ::GetProcAddress(ntdll, "NtQueryVolumeInformationFile"));
   g_close = reinterpret_cast<NtCloseFn>(::GetProcAddress(ntdll, "NtClose"));
-  BYTE* pool = static_cast<BYTE*>(::VirtualAlloc(
-      nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-  if (!pool) {
-    Log(L"HOOK-FAIL pool");
+  g_create_file = reinterpret_cast<NtCreateFileFn>(
+      ::GetProcAddress(ntdll, "NtCreateFile"));
+  g_open_file =
+      reinterpret_cast<NtOpenFileFn>(::GetProcAddress(ntdll, "NtOpenFile"));
+  g_set_information_file = reinterpret_cast<NtSetInformationFileFn>(
+      ::GetProcAddress(ntdll, "NtSetInformationFile"));
+  g_delete_file =
+      reinterpret_cast<NtDeleteFileFn>(::GetProcAddress(ntdll, "NtDeleteFile"));
+  g_create_user_process = reinterpret_cast<NtCreateUserProcessFn>(
+      ::GetProcAddress(ntdll, "NtCreateUserProcess"));
+
+  ::DetourTransactionBegin();
+  ::DetourUpdateThread(::GetCurrentThread());
+  ::DetourAttach(reinterpret_cast<PVOID*>(&g_create_file),
+                 reinterpret_cast<PVOID>(&HookNtCreateFile));
+  ::DetourAttach(reinterpret_cast<PVOID*>(&g_open_file),
+                 reinterpret_cast<PVOID>(&HookNtOpenFile));
+  ::DetourAttach(reinterpret_cast<PVOID*>(&g_set_information_file),
+                 reinterpret_cast<PVOID>(&HookNtSetInformationFile));
+  ::DetourAttach(reinterpret_cast<PVOID*>(&g_delete_file),
+                 reinterpret_cast<PVOID>(&HookNtDeleteFile));
+  ::DetourAttach(reinterpret_cast<PVOID*>(&g_create_user_process),
+                 reinterpret_cast<PVOID>(&HookNtCreateUserProcess));
+  const LONG error = ::DetourTransactionCommit();
+  if (error != NO_ERROR) {
+    Log(Text().Add(L"HOOK-FAIL detours error=").Dec(error));
     return;
   }
-  BYTE* cursor = pool;
-  // Each trampoline repeats its stub's system call: mov r10, rcx ;
-  // mov eax, <n> ; syscall ; ret. All are written, then the pool is made
-  // executable, then the stubs are patched to jump to the detours.
-  struct Entry {
-    const char* name;
-    const wchar_t* label;
-    void* detour;
-    void** original;
-  };
-  const Entry entries[] = {
-      {"NtCreateFile", L"NtCreateFile", reinterpret_cast<void*>(&HookNtCreateFile),
-       reinterpret_cast<void**>(&g_create_file)},
-      {"NtOpenFile", L"NtOpenFile", reinterpret_cast<void*>(&HookNtOpenFile),
-       reinterpret_cast<void**>(&g_open_file)},
-      {"NtSetInformationFile", L"NtSetInformationFile",
-       reinterpret_cast<void*>(&HookNtSetInformationFile),
-       reinterpret_cast<void**>(&g_set_information_file)},
-      {"NtDeleteFile", L"NtDeleteFile", reinterpret_cast<void*>(&HookNtDeleteFile),
-       reinterpret_cast<void**>(&g_delete_file)},
-      {"NtCreateUserProcess", L"NtCreateUserProcess",
-       reinterpret_cast<void*>(&HookNtCreateUserProcess),
-       reinterpret_cast<void**>(&g_create_user_process)},
-  };
-  // Every stub must be the plain x64 form: mov r10, rcx ; mov eax, <n>.
-  for (const Entry& entry : entries) {
-    BYTE* stub =
-        reinterpret_cast<BYTE*>(::GetProcAddress(ntdll, entry.name));
-    if (!stub || stub[0] != 0x4C || stub[1] != 0x8B || stub[2] != 0xD1 ||
-        stub[3] != 0xB8) {
-      Log(Text().Add(L"HOOK-FAIL ").Add(entry.label).Add(L" unexpected stub"));
-      return;
-    }
-  }
-  DWORD old = 0;
-  for (const Entry& entry : entries) {
-    BYTE* trampoline = cursor;
-    DWORD service = 0;
-    CopyBytes(&service,
-           reinterpret_cast<BYTE*>(::GetProcAddress(ntdll, entry.name)) + 4,
-           sizeof(service));
-    const BYTE kHead[] = {0x4C, 0x8B, 0xD1, 0xB8};
-    const BYTE kTail[] = {0x0F, 0x05, 0xC3};
-    CopyBytes(trampoline, kHead, sizeof(kHead));
-    CopyBytes(trampoline + 4, &service, sizeof(service));
-    CopyBytes(trampoline + 8, kTail, sizeof(kTail));
-    *entry.original = trampoline;
-    cursor += 16;
-  }
-  ::VirtualProtect(pool, 4096, PAGE_EXECUTE_READ, &old);
-  for (const Entry& entry : entries) {
-    BYTE* stub =
-        reinterpret_cast<BYTE*>(::GetProcAddress(ntdll, entry.name));
-    BYTE patch[12] = {0x48, 0xB8};
-    void* detour = entry.detour;
-    CopyBytes(patch + 2, &detour, sizeof(detour));
-    patch[10] = 0xFF;
-    patch[11] = 0xE0;
-    if (!::VirtualProtect(stub, sizeof(patch), PAGE_EXECUTE_READWRITE,
-                          &old)) {
-      Log(Text().Add(L"HOOK-FAIL ").Add(entry.label).Add(L" protect"));
-      continue;
-    }
-    CopyBytes(stub, patch, sizeof(patch));
-    ::VirtualProtect(stub, sizeof(patch), old, &old);
-  }
-  ::FlushInstructionCache(::GetCurrentProcess(), nullptr, 0);
   if (g_verbose) {
     Log(Text().Add(L"LOADED roots=").Dec(g_root_count));
   }
@@ -821,4 +823,31 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     Install(instance);
   }
   return TRUE;
+}
+
+// Ordinal 1 (Detours requires one for import-table loading), and the entry
+// rundll32 runs for a child of this DLL's bitness: "<pid> <hex config>".
+// Exits the helper with 0 on success.
+extern "C" void CALLBACK GuardHelper(HWND, HINSTANCE, LPSTR command_line, int) {
+  DWORD pid = 0;
+  const char* at = command_line;
+  while (*at >= '0' && *at <= '9') {
+    pid = pid * 10 + static_cast<DWORD>(*at++ - '0');
+  }
+  while (*at == ' ') {
+    ++at;
+  }
+  static wchar_t config[kConfigChars];
+  if (!pid || !spike_hook_guard::DecodeHex(at, config, kConfigChars)) {
+    ::ExitProcess(ERROR_INVALID_PARAMETER);
+  }
+  HANDLE process = ::OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+  if (!process) {
+    ::ExitProcess(::GetLastError());
+  }
+  const bool ok =
+      spike_hook_guard::UpdateSameBitness(process, g_dll_path, config);
+  const DWORD error = ok ? 0 : (::GetLastError() ? ::GetLastError() : 1);
+  ::CloseHandle(process);
+  ::ExitProcess(error);
 }

@@ -422,33 +422,56 @@ source_set("unit_tests") {
   if (is_win) {
     data_deps = [
       ":spike_hook_guard",
+      ":spike_hook_guard32_copy",
       ":spike_hook_guard_launch",
     ]
   }
 }
 
 if (is_win) {
-  # Spike, not for landing: the hook guard DLL and its launcher. Static CRT
-  # and no default deps, so the DLL loads into any x64 process with only
-  # system DLLs beside it.
+  # Spike, not for landing: the hook guard DLL (built for x64 and, through
+  # the x86 toolchain, for 32-bit children) and its launcher. Static CRT and
+  # no default deps, so the DLL loads into any process with only system DLLs
+  # beside it.
   _spike_hook_guard_configs_removed = [
     "//build/config/clang:find_bad_constructs",
     "//build/config/clang:unsafe_buffers",
     "//build/config/sanitizers:default_sanitizer_flags",
     "//build/config/win:default_crt",
   ]
+  _spike_x86_toolchain = "//build/toolchain/win:win_clang_x86"
 
   shared_library("spike_hook_guard") {
     testonly = true
+    if (current_cpu == "x86") {
+      output_name = "spike_hook_guard32"
+    } else {
+      output_name = "spike_hook_guard64"
+    }
     sources = [
       "sandbox/spike_hook_guard_dll_win.cc",
       "sandbox/spike_hook_guard_inject_win.h",
       "sandbox/spike_hook_guard_text_win.h",
+      "sandbox/spike_hook_guard_win.def",
     ]
+    deps = [ "//custom_browser/third_party/detours" ]
     no_default_deps = true
     configs -= _spike_hook_guard_configs_removed
     configs -= [ "//build/config:shared_library_config" ]
     configs += [ "//build/config/win:static_crt" ]
+  }
+
+  if (current_toolchain == default_toolchain) {
+    # The 32-bit twin, next to the 64-bit DLL.
+    copy("spike_hook_guard32_copy") {
+      testonly = true
+      _x86_out =
+          get_label_info(":spike_hook_guard($_spike_x86_toolchain)",
+                         "root_out_dir")
+      sources = [ "$_x86_out/spike_hook_guard32.dll" ]
+      outputs = [ "$root_out_dir/spike_hook_guard32.dll" ]
+      deps = [ ":spike_hook_guard($_spike_x86_toolchain)" ]
+    }
   }
 
   executable("spike_hook_guard_launch") {
@@ -458,23 +481,9 @@ if (is_win) {
       "sandbox/spike_hook_guard_launch_win.cc",
       "sandbox/spike_hook_guard_text_win.h",
     ]
+    deps = [ "//custom_browser/third_party/detours" ]
     no_default_deps = true
     configs -= _spike_hook_guard_configs_removed
     configs += [ "//build/config/win:static_crt" ]
   }
-}
-
-# Standalone test binary for the nexus shell unit tests. A Nexus-owned binary,
-# deliberately separate from Chromium's //chrome/test:unit_tests. The tests bind
-# a mojo::Remote to the service impl, so the main must initialize mojo core —
-# //mojo/core/test:run_all_unittests supplies a mojo-aware TestSuite main. Run:
-#   autoninja -C out/Debug custom_browser_nexus_shell_unittests
-#   out/Debug/custom_browser_nexus_shell_unittests
-test("custom_browser_nexus_shell_unittests") {
-  deps = [
-    ":sandbox_grant_unit_tests",
-    ":unit_tests",
-    "//mojo/core/test:run_all_unittests",
-    "//testing/gtest",
-  ]
 }

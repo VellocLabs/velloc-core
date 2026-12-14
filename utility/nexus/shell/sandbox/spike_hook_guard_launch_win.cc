@@ -5,7 +5,7 @@
 // Spike, not for landing: starts a command with the guard DLL loaded, or runs
 // one file operation and prints its Win32 or NT result.
 //
-//   launch [--nohook] [--verbose] [--wow64 deny] --dll <path>
+//   launch [--nohook] [--verbose] --dll <spike_hook_guard64.dll>
 //          --roots <a;b> [--log <path>] -- <command line>
 //   launch --op <name> <args...>
 //
@@ -250,12 +250,21 @@ int RunOp(int argc, wchar_t** argv) {
     }
   } else if (Equal(op, L"guarded")) {
     // Prints whether the guard DLL is loaded here.
-    code = ::GetModuleHandleW(L"spike_hook_guard.dll") ? 1 : 0;
+    code = ::GetModuleHandleW(L"spike_hook_guard64.dll") ? 1 : 0;
   } else {
     return 2;
   }
   Report(op, code);
   return 0;
+}
+
+BOOL CreateHelper(const wchar_t* application,
+                  wchar_t* command_line,
+                  PROCESS_INFORMATION* info) {
+  STARTUPINFOW startup = {};
+  startup.cb = sizeof(startup);
+  return ::CreateProcessW(application, command_line, nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, nullptr, &startup, info);
 }
 
 }  // namespace
@@ -268,15 +277,14 @@ int wmain(int argc, wchar_t** argv) {
   const wchar_t* roots = L"";
   const wchar_t* log = nullptr;
   bool hook = true;
+  bool verbose = false;
   for (int i = 1; i < argc; ++i) {
     if (Equal(argv[i], L"--")) {
       break;
     } else if (Equal(argv[i], L"--nohook")) {
       hook = false;
     } else if (Equal(argv[i], L"--verbose")) {
-      ::SetEnvironmentVariableW(L"VELLOC_GUARD_VERBOSE", L"1");
-    } else if (Equal(argv[i], L"--wow64") && i + 1 < argc) {
-      ::SetEnvironmentVariableW(L"VELLOC_GUARD_WOW64", argv[++i]);
+      verbose = true;
     } else if (Equal(argv[i], L"--dll") && i + 1 < argc) {
       dll = argv[++i];
     } else if (Equal(argv[i], L"--roots") && i + 1 < argc) {
@@ -291,9 +299,13 @@ int wmain(int argc, wchar_t** argv) {
     Error(L"usage: see the file header ", 2);
     return 2;
   }
-  ::SetEnvironmentVariableW(L"VELLOC_GUARD_ROOTS", roots);
+  Text config;
+  config.Add(L"roots=").Add(roots).Add(L"\n");
   if (log) {
-    ::SetEnvironmentVariableW(L"VELLOC_GUARD_LOG", log);
+    config.Add(L"log=").Add(log).Add(L"\n");
+  }
+  if (verbose) {
+    config.Add(L"verbose=1\n");
   }
   const size_t command_chars = Length(separator + 4);
   wchar_t* command = static_cast<wchar_t*>(::HeapAlloc(
@@ -312,10 +324,8 @@ int wmain(int argc, wchar_t** argv) {
     return 3;
   }
   if (hook) {
-    if (spike_hook_guard::IsWow64Process32(info.hProcess)) {
-      Error(L"32-bit child, not guarded: ", 0);
-    } else if (!spike_hook_guard::InjectGuard(info.hProcess, info.hThread,
-                                              dll)) {
+    if (!spike_hook_guard::GuardChild(info.hProcess, dll, config.get(),
+                                      &CreateHelper)) {
       Error(L"inject failed: ", ::GetLastError());
       ::TerminateProcess(info.hProcess, 1);
       return 3;

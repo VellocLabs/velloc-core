@@ -49,9 +49,10 @@ class SpikeHookGuardTest : public testing::Test {
     base::FilePath exe_dir;
     ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_dir));
     launcher_ = exe_dir.Append(L"spike_hook_guard_launch.exe");
-    dll_ = exe_dir.Append(L"spike_hook_guard.dll");
+    dll_ = exe_dir.Append(L"spike_hook_guard64.dll");
     ASSERT_TRUE(base::PathExists(launcher_));
     ASSERT_TRUE(base::PathExists(dll_));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"spike_hook_guard32.dll")));
     log_ = base_.Append(L"guard.log");
   }
 
@@ -337,17 +338,38 @@ TEST_F(SpikeHookGuardTest, Children) {
       "1 = loaded");
   EXPECT_NE(std::string::npos, output.find("result=1"));
 
-  // A 32-bit child: x64 DLL cannot load into it.
-  const std::wstring wow_cmd = L"C:\\Windows\\SysWOW64\\cmd.exe /d /c \"echo x> \"" +
-                               out + L"\\wow.txt\"\"";
-  unsigned long r = Op(L"spawn", {wow_cmd});
-  Row("32-bit child writes outside (allow mode)", r, "escape: lands");
-  EXPECT_TRUE(base::PathExists(outside_.Append(L"wow.txt")));
-  r = Op(L"spawn", {L"C:\\Windows\\SysWOW64\\cmd.exe /d /c \"echo x> \"" +
-                        out + L"\\wow2.txt\"\""},
-         {L"--wow64", L"deny"});
-  Row("32-bit child (deny mode)", r, "start refused");
-  EXPECT_FALSE(base::PathExists(outside_.Append(L"wow2.txt")));
+  // 32-bit children get the 32-bit twin through a rundll32 helper.
+  const std::wstring wow = L"C:\\Windows\\SysWOW64\\cmd.exe";
+  code = Shell(L"cmd.exe /d /c " + wow + L" /d /c \"echo x> \"" + out +
+               L"\\wow.txt\"\"");
+  Row("64-bit cmd -> 32-bit cmd redirect outside", code, "denied");
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"wow.txt")));
+  code = Shell(wow + L" /d /c \"echo x> \"" + out + L"\\wow-first.txt\"\"");
+  Row("32-bit cmd as the first process", code, "denied");
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"wow-first.txt")));
+  code = Shell(wow + L" /d /c \"echo x> \"" + in + L"\\wow.txt\"\"");
+  Row("32-bit cmd redirect inside", code, "allowed");
+  EXPECT_TRUE(base::PathExists(project_.Append(L"wow.txt")));
+
+  // And back: a 32-bit cmd starting a 64-bit grandchild.
+  base::CommandLine command32 = Guarded();
+  command32.AppendArgNative(wow);
+  command32.AppendArg("/d");
+  command32.AppendArg("/c");
+  output.clear();
+  base::GetAppOutput(command32.GetCommandLineString() + L" " +
+                         probe.GetCommandLineString(),
+                     &output);
+  Row("guard loaded in 64-bit child of 32-bit cmd",
+      output.find("result=1") != std::string::npos, "1 = loaded");
+  EXPECT_NE(std::string::npos, output.find("result=1"));
+
+  // The roots travel as a payload, not in the environment: rewriting the
+  // environment widens nothing.
+  code = Shell(L"cmd.exe /d /c \"set VELLOC_GUARD_ROOTS=C:\\& cmd.exe /d /c "
+               L"echo x> \"" + out + L"\\env.txt\"\"");
+  Row("child rewrites the environment, then writes outside", code, "denied");
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"env.txt")));
 }
 
 TEST_F(SpikeHookGuardTest, KnownEscapes) {

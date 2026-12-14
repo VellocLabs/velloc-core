@@ -1,0 +1,56 @@
+# Copyright 2026 VellocLabs
+# Use of this source code is governed by the Apache License, Version 2.0,
+# which can be found in the LICENSE file.
+
+# Microsoft Detours (MIT), built for whichever Windows toolchain references
+# it. Static CRT, no default deps, so it links into a DLL that loads into any
+# process.
+source_set("detours") {
+  testonly = true
+  sources = [
+    "src/creatwth.cpp",
+    "src/detours.cpp",
+    "src/detours.h",
+    "src/detver.h",
+    "src/disasm.cpp",
+    "src/image.cpp",
+    "src/modules.cpp",
+  ]
+
+  # creatwth.cpp includes uimports.cpp twice, for 32- and 64-bit images.
+  inputs = [ "src/uimports.cpp" ]
+  public_configs = [ ":detours_public" ]
+  configs -= [
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+    "//build/config/compiler:chromium_code",
+    "//build/config/sanitizers:default_sanitizer_flags",
+    "//build/config/win:default_crt",
+  ]
+  configs += [
+    "//build/config/compiler:no_chromium_code",
+    "//build/config/win:static_crt",
+  ]
+  cflags = [
+    "-Wno-unused-parameter",
+    "-Wno-unused-variable",
+    "-Wno-unused-function",
+    "-Wno-sign-compare",
+    "-Wno-missing-field-initializers",
+    "-Wno-microsoft-goto",
+    "-Wno-unused-but-set-variable",
+    "-Wno-invalid-noreturn",
+    "-Wno-unreachable-code",
+    "-Wno-implicit-fallthrough",
+    "-Wno-shadow",
+    "-Wno-cast-function-type-mismatch",
+    "-Wno-nonportable-include-path",
+    "-Wno-pragma-pack",
+    "-Wno-unknown-pragmas",
+    "-Wno-deprecated-declarations",
+  ]
+}
+
+config("detours_public") {
+  include_dirs = [ "src" ]
+}

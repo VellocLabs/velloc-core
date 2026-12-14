@@ -487,3 +487,18 @@ if (is_win) {
     configs += [ "//build/config/win:static_crt" ]
   }
 }
+
+# Standalone test binary for the nexus shell unit tests. A Nexus-owned binary,
+# deliberately separate from Chromium's //chrome/test:unit_tests. The tests bind
+# a mojo::Remote to the service impl, so the main must initialize mojo core —
+# //mojo/core/test:run_all_unittests supplies a mojo-aware TestSuite main. Run:
+#   autoninja -C out/Debug custom_browser_nexus_shell_unittests
+#   out/Debug/custom_browser_nexus_shell_unittests
+test("custom_browser_nexus_shell_unittests") {
+  deps = [
+    ":sandbox_grant_unit_tests",
+    ":unit_tests",
+    "//mojo/core/test:run_all_unittests",
+    "//testing/gtest",
+  ]
+}

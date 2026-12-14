@@ -490,7 +490,7 @@ if (is_win) {
 
 # Standalone test binary for the nexus shell unit tests. A Nexus-owned binary,
 # deliberately separate from Chromium's //chrome/test:unit_tests. The tests bind
-# a mojo::Remote to the service impl, so the main must initialize mojo core —
+# a mojo::Remote to the service impl, so the main must initialize mojo core â€”
 # //mojo/core/test:run_all_unittests supplies a mojo-aware TestSuite main. Run:
 #   autoninja -C out/Debug custom_browser_nexus_shell_unittests
 #   out/Debug/custom_browser_nexus_shell_unittests

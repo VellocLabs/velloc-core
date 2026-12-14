@@ -30,7 +30,13 @@ source_set("detours") {
   configs += [
     "//build/config/compiler:no_chromium_code",
     "//build/config/win:static_crt",
+
+    # Last, so it overrides the warnings the configs above turn on.
+    ":detours_warnings",
   ]
+}
+
+config("detours_warnings") {
   cflags = [
     "-Wno-unused-parameter",
     "-Wno-unused-variable",

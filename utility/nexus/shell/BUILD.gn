@@ -378,6 +378,7 @@ source_set("unit_tests") {
       "sandbox/confined_launch_win_unittest.cc",
       "sandbox/confined_token_win_unittest.cc",
       "sandbox/prepared_root_record_tamper_win_unittest.cc",
+      "sandbox/spike_hook_guard_win_unittest.cc",
       "sandbox/sandbox_test_util_win.cc",
       "sandbox/sandbox_test_util_win.h",
       "wrapper_command_line_unittest.cc",
@@ -417,6 +418,48 @@ source_set("unit_tests") {
 
   # Defines V8_USE_EXTERNAL_STARTUP_DATA, which gates gin's LoadV8Snapshot().
   configs += [ "//v8:external_startup_data" ]
+
+  if (is_win) {
+    data_deps = [
+      ":spike_hook_guard",
+      ":spike_hook_guard_launch",
+    ]
+  }
+}
+
+if (is_win) {
+  # Spike, not for landing: the hook guard DLL and its launcher. Static CRT
+  # and no default deps, so the DLL loads into any x64 process with only
+  # system DLLs beside it.
+  _spike_hook_guard_configs_removed = [
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+    "//build/config/sanitizers:default_sanitizer_flags",
+    "//build/config/win:default_crt",
+  ]
+
+  shared_library("spike_hook_guard") {
+    testonly = true
+    sources = [
+      "sandbox/spike_hook_guard_dll_win.cc",
+      "sandbox/spike_hook_guard_inject_win.h",
+    ]
+    no_default_deps = true
+    configs -= _spike_hook_guard_configs_removed
+    configs -= [ "//build/config:shared_library_config" ]
+    configs += [ "//build/config/win:static_crt" ]
+  }
+
+  executable("spike_hook_guard_launch") {
+    testonly = true
+    sources = [
+      "sandbox/spike_hook_guard_inject_win.h",
+      "sandbox/spike_hook_guard_launch_win.cc",
+    ]
+    no_default_deps = true
+    configs -= _spike_hook_guard_configs_removed
+    configs += [ "//build/config/win:static_crt" ]
+  }
 }
 
 # Standalone test binary for the nexus shell unit tests. A Nexus-owned binary,

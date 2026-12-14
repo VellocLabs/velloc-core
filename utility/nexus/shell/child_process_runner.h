@@ -19,6 +19,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "custom_browser/utility/nexus/shell/sandbox/confined_launch.h"
+#include "custom_browser/utility/nexus/shell/write_guard/write_guard_launch.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "base/win/scoped_handle.h"
@@ -83,6 +84,12 @@ struct ChildProcessRequest {
   // `kConfinementUnavailableCode`. Unset launches the child as this
   // process's own user.
   std::optional<ConfinedLaunch> confinement;
+
+  // When set, the child and every process it starts run with the write
+  // guard (F-45), allowed to write only in these folders. Fails open: a
+  // guard that cannot be set up leaves the child unguarded, and the
+  // outcome's `write_guard` says so. Never set with `confinement`.
+  std::optional<std::vector<base::FilePath>> write_guard_allow;
 };
 
 #if BUILDFLAG(IS_WIN)
@@ -129,6 +136,9 @@ struct ChildProcessOutcome {
 
   // Wall-clock time from spawn to the runner observing exit (or kill).
   base::TimeDelta duration;
+
+  // Set when the request asked for the write guard (F-45).
+  std::optional<WriteGuardReport> write_guard;
 };
 
 // Handle needed for out-of-band tree termination of a background child.

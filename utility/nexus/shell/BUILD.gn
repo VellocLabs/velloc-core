@@ -81,8 +81,44 @@ source_set("child_process_runner") {
 
   public_deps = [
     ":confined_launch",
+    ":write_guard_launch",
     "//base",
   ]
+}
+
+# The write guard (F-45): a guarded shell call's private folder, its launch
+# with the guard DLL put in, and the report read back from the DLL's log.
+source_set("write_guard_launch") {
+  sources = [
+    "write_guard/write_guard_launch.h",
+    "write_guard/write_guard_report.cc",
+  ]
+  if (is_win) {
+    sources += [ "write_guard/write_guard_launch_win.cc" ]
+    deps = [ ":write_guard_enter" ]
+
+    # The guard DLL pair, next to chrome.dll.
+    data_deps = [ ":write_guard_dlls" ]
+  } else {
+    sources += [ "write_guard/write_guard_launch_unsupported.cc" ]
+  }
+  public_deps = [ "//base" ]
+}
+
+if (is_win) {
+  # Puts the guard DLL into a suspended process: the guard's helpers, which
+  # avoid the C runtime and so work on raw buffers, behind one function.
+  source_set("write_guard_enter") {
+    sources = [
+      "write_guard/write_guard_enter_win.cc",
+      "write_guard/write_guard_enter_win.h",
+      "write_guard/write_guard_inject_win.h",
+      "write_guard/write_guard_text_win.h",
+    ]
+    configs -= [ "//build/config/clang:unsafe_buffers" ]
+    deps = [ "//custom_browser/third_party/detours" ]
+    visibility = [ ":write_guard_launch" ]
+  }
 }
 
 # A confined launch of a shell child (F-44): the platform-neutral request,
@@ -170,6 +206,8 @@ source_set("streaming_child_process") {
   sources = [
     "streaming_child_process.cc",
     "streaming_child_process.h",
+    "write_guard/write_guard_facts.cc",
+    "write_guard/write_guard_facts.h",
   ]
 
   public_deps = [
@@ -369,6 +407,7 @@ source_set("unit_tests") {
     "pty_console_host_unittest.cc",
     "safe_command_policy_unittest.cc",
     "sandbox/confined_launch_unittest.cc",
+    "write_guard/write_guard_report_unittest.cc",
     "shell_resolver_unittest.cc",
   ]
   if (is_win) {
@@ -381,7 +420,9 @@ source_set("unit_tests") {
       "sandbox/sandbox_test_util_win.cc",
       "sandbox/sandbox_test_util_win.h",
       "wrapper_command_line_unittest.cc",
+      "write_guard/write_guard_win_unittest.cc",
     ]
+    data_deps = [ ":write_guard_test_ops" ]
   }
 
   deps = [
@@ -400,6 +441,7 @@ source_set("unit_tests") {
     ":shell_resolver",
     ":streaming_child_process",
     ":wrapper_command_line",
+    ":write_guard_launch",
     "//base",
     "//base/test:test_support",
     "//custom_browser/browser/nexus/mojom",
@@ -432,4 +474,72 @@ test("custom_browser_nexus_shell_unittests") {
     "//mojo/core/test:run_all_unittests",
     "//testing/gtest",
   ]
+}
+
+if (is_win) {
+  # The write guard DLL (F-45), built for x64 and, through the x86
+  # toolchain, for 32-bit children. Static CRT and no default deps, so it
+  # loads into any process with only system DLLs beside it.
+  _write_guard_configs_removed = [
+    "//build/config/clang:find_bad_constructs",
+    "//build/config/clang:unsafe_buffers",
+    "//build/config/sanitizers:default_sanitizer_flags",
+    "//build/config/win:default_crt",
+  ]
+
+  shared_library("velloc_write_guard") {
+    if (current_cpu == "x86") {
+      output_name = "velloc_write_guard32"
+    } else {
+      output_name = "velloc_write_guard64"
+    }
+    sources = [
+      "write_guard/write_guard_dll_win.cc",
+      "write_guard/write_guard_inject_win.h",
+      "write_guard/write_guard_text_win.h",
+      "write_guard/write_guard_win.def",
+    ]
+    deps = [ "//custom_browser/third_party/detours:detours_static_crt" ]
+    no_default_deps = true
+
+    # Detours calls the static CRT through headers that declare it dllimport.
+    ldflags = [ "/IGNORE:4217" ]
+    configs -= _write_guard_configs_removed
+    configs -= [ "//build/config:shared_library_config" ]
+    configs += [ "//build/config/win:static_crt" ]
+  }
+
+  if (current_toolchain == default_toolchain) {
+    _write_guard_x86_toolchain = "//build/toolchain/win:win_clang_x86"
+
+    # The 32-bit twin, next to the 64-bit DLL.
+    copy("velloc_write_guard32_copy") {
+      _x86_out = get_label_info(
+              ":velloc_write_guard($_write_guard_x86_toolchain)",
+              "root_out_dir")
+      sources = [ "$_x86_out/velloc_write_guard32.dll" ]
+      outputs = [ "$root_out_dir/velloc_write_guard32.dll" ]
+      deps = [ ":velloc_write_guard($_write_guard_x86_toolchain)" ]
+    }
+
+    group("write_guard_dlls") {
+      public_deps = [
+        ":velloc_write_guard",
+        ":velloc_write_guard32_copy",
+      ]
+    }
+
+    # Runs one file operation for the guard's unit tests.
+    executable("write_guard_test_ops") {
+      testonly = true
+      sources = [
+        "write_guard/write_guard_test_ops_win.cc",
+        "write_guard/write_guard_text_win.h",
+      ]
+      no_default_deps = true
+      ldflags = [ "/IGNORE:4217" ]
+      configs -= _write_guard_configs_removed
+      configs += [ "//build/config/win:static_crt" ]
+    }
+  }
 }

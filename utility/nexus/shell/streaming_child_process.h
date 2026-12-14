@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,10 @@ class StreamingChildProcess : public mojom::NexusStreamingProcess {
     // KILL_ON_JOB_CLOSE job the child (and every descendant) runs in.
     base::win::ScopedHandle job;
 #endif
+    // The write guard's call (F-45), kept until the child exits.
+    std::unique_ptr<WriteGuardCall> write_guard;
+    // A failed launch's guard report, read on the worker.
+    std::optional<WriteGuardReport> write_guard_report;
     base::File stdin_write;
     base::File stdout_read;
     base::File stderr_read;

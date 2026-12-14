@@ -23,6 +23,7 @@
 #include "custom_browser/browser/nexus/api/secrets/nexus_secret_store.h"
 #include "custom_browser/browser/nexus/api/shell/confinement_policy_input.h"
 #include "custom_browser/browser/nexus/api/shell/nexus_persistent_shells.h"
+#include "custom_browser/browser/nexus/api/shell/write_guard_input.h"
 #include "custom_browser/browser/nexus/mojom/nexus_shell.mojom.h"
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
 #include "custom_browser/browser/nexus/tools/process_tool/nexus_shell_service_launcher.h"
@@ -252,6 +253,22 @@ void NexusShellBridgeAdapter::HandleSpawnOnUI(
     }
     options->confinement = std::move(confinement.policy);
   }
+  // Fails open in the service, so a malformed or conflicting guard is
+  // refused here rather than run unguarded (advertised as shell.spawn.guard).
+  if (input.guard.has_value()) {
+    WriteGuardInput guard = ReadWriteGuardInput(*input.guard);
+    if (!guard.ok) {
+      std::move(done).InvalidArgs(std::move(guard.error));
+      return;
+    }
+    if (options->confinement &&
+        options->confinement->level != mojom::ConfinementLevel::kNone) {
+      std::move(done).InvalidArgs(
+          "guard cannot be combined with a confinement other than none");
+      return;
+    }
+    options->write_guard = std::move(guard.policy);
+  }
   // `stdin_data` / `timeout_ms` / `max_output_bytes` are ignored by the
   // streaming path (RunStreamSpawn): the controller drives stdin and the
   // life of the child; the guest bounds what it keeps of the output.
@@ -405,6 +422,9 @@ void NexusShellBridgeAdapter::PushStreamExitEvent(
   payload.Set("timedOut", exit.timed_out);
   payload.Set("killed", exit.killed);
   payload.Set("durationMs", static_cast<double>(exit.duration_ms));
+  if (exit.write_guard) {
+    payload.Set("guard", WriteGuardFactsToValue(*exit.write_guard));
+  }
   SendEvent(route, base::Value(std::move(payload)));
 }
 

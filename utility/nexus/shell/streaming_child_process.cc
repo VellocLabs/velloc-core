@@ -16,6 +16,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "custom_browser/utility/nexus/shell/write_guard/write_guard_facts.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -244,7 +245,20 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
   // child_process_runner.cc's LaunchChildWithoutWindow into a shared
   // helper and reuse it here.
   base::Process process;
-  if (request.confinement) {
+  if (request.write_guard_allow) {
+    // Windowless, inside a KILL_ON_JOB_CLOSE job like the unguarded child.
+    result.write_guard = std::make_unique<WriteGuardCall>(
+        *request.write_guard_allow, WriteGuardCall::DefaultDllDir());
+    base::win::ScopedHandle guard_job = CreateConfinedChildJob();
+    bool job_assigned = false;
+    process = result.write_guard->Launch(
+        WindowsCommandLineFor(request), request.cwd, request.env,
+        request.inherit_environment, in_child.get(), out_child.get(),
+        err_child.get(), guard_job.get(), &job_assigned);
+    if (process.IsValid() && job_assigned) {
+      result.job = std::move(guard_job);
+    }
+  } else if (request.confinement) {
     // A confined child is created inside its job, windowless; without the
     // job it is not launched at all.
     scoped_refptr<ConfinedToken> confined_token =
@@ -271,7 +285,8 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
   // a shell's grandchildren included — the way child_process_runner.cc does
   // for the one-shot path. Best effort: without it Kill() terminates the
   // child alone.
-  if (process.IsValid() && !request.confinement) {
+  if (process.IsValid() && !request.confinement &&
+      !request.write_guard_allow) {
     HANDLE raw_job = ::CreateJobObjectW(nullptr, nullptr);
     if (raw_job) {
       base::win::ScopedHandle job(raw_job);
@@ -291,6 +306,10 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
   }
 
   if (!process.IsValid()) {
+    if (result.write_guard) {
+      result.write_guard_report = result.write_guard->Finish();
+      result.write_guard.reset();
+    }
     result.error_code = "LAUNCH_FAILED";
     result.error_message =
         "Failed to launch streaming child " + request.exe.AsUTF8Unsafe();
@@ -318,6 +337,9 @@ void StreamingChildProcess::OnLaunched(LaunchResult result) {
       auto exit = mojom::ShellExitInfo::New();
       exit->killed = true;
       exit->duration_ms = 0;
+      if (result.write_guard_report) {
+        exit->write_guard = WriteGuardFactsToMojom(*result.write_guard_report);
+      }
       client_->OnExit(std::move(exit));
     }
     RequestClose();
@@ -399,7 +421,8 @@ void StreamingChildProcess::OnLaunched(LaunchResult result) {
   wait_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(
-          [](base::Process process, base::TimeTicks start) {
+          [](base::Process process, base::TimeTicks start,
+             std::unique_ptr<WriteGuardCall> write_guard) {
             int code = 0;
             const bool ok = process.WaitForExit(&code);
             ChildProcessOutcome outcome;
@@ -410,9 +433,12 @@ void StreamingChildProcess::OnLaunched(LaunchResult result) {
               outcome.killed = true;
             }
             outcome.duration = base::TimeTicks::Now() - start;
+            if (write_guard) {
+              outcome.write_guard = write_guard->Finish();
+            }
             return outcome;
           },
-          std::move(result.process), start),
+          std::move(result.process), start, std::move(result.write_guard)),
       base::BindOnce(&StreamingChildProcess::OnChildExited,
                      weak_factory_.GetWeakPtr()));
 }
@@ -440,6 +466,9 @@ void StreamingChildProcess::OnChildExited(ChildProcessOutcome outcome) {
     exit->timed_out = false;
     exit->duration_ms =
         static_cast<uint64_t>(outcome.duration.InMilliseconds());
+    if (outcome.write_guard) {
+      exit->write_guard = WriteGuardFactsToMojom(*outcome.write_guard);
+    }
     client_->OnExit(std::move(exit));
   }
   RequestClose();

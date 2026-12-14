@@ -8,6 +8,7 @@
 
 #include "base/command_line.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace nexus {
@@ -124,6 +125,21 @@ TEST(NexusHostManifestTest, ListsTheShellSandboxSurface) {
   ASSERT_TRUE(primitives);
   EXPECT_TRUE(primitives->contains("exec.confinement"));
   EXPECT_TRUE(primitives->contains("shell.spawn.confinement"));
+}
+
+// The write guard inputs are listed only where the guard exists.
+TEST(NexusHostManifestTest, ListsTheWriteGuardOnWindowsOnly) {
+  const base::DictValue manifest =
+      BuildNexusHostManifest(base::DictValue(), NexusHostFeatures());
+  const base::ListValue* primitives = manifest.FindList("primitives");
+  ASSERT_TRUE(primitives);
+#if BUILDFLAG(IS_WIN)
+  EXPECT_TRUE(primitives->contains("exec.guard"));
+  EXPECT_TRUE(primitives->contains("shell.spawn.guard"));
+#else
+  EXPECT_FALSE(primitives->contains("exec.guard"));
+  EXPECT_FALSE(primitives->contains("shell.spawn.guard"));
+#endif
 }
 
 // The existing keys are unchanged by the environment.

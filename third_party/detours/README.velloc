@@ -1,0 +1,7 @@
+Name: Microsoft Detours
+URL: https://github.com/microsoft/Detours
+Revision: 8ec477064c39a260fb6d9916c3e602168e63c0a4
+License: MIT (LICENSE.md)
+Local modifications: none. Only the files needed for x86 and x64 are kept.
+Used by: the shell write guard in utility/nexus/shell/write_guard/ (F-45),
+shipped as velloc_write_guard64.dll and velloc_write_guard32.dll.

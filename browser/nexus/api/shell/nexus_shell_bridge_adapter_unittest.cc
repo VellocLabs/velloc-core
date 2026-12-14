@@ -5,6 +5,7 @@
 #include "custom_browser/browser/nexus/api/shell/nexus_shell_bridge_adapter.h"
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -65,8 +66,13 @@ class RecordingDelegate : public NexusBridgeResponseDelegate {
     last_error_code = code;
     last_error_message = message;
   }
-  void SendEvent(const base::DictValue& /*route*/,
-                 base::Value /*payload*/) override {}
+  std::optional<base::DictValue> exit_event;
+  void SendEvent(const base::DictValue& route, base::Value payload) override {
+    const std::string* action = route.FindString("action");
+    if (action && *action == "onStreamExit" && payload.is_dict()) {
+      exit_event = std::move(payload).TakeDict();
+    }
+  }
 };
 
 base::DictValue ShellRoute(std::string_view action) {
@@ -275,6 +281,42 @@ TEST_F(NexusShellBridgeAdapterTest, SpawnHandsTheConfinementToTheService) {
       << delegate.last_error_message;
 }
 
+base::DictValue GuardInput(base::ListValue allow) {
+  base::DictValue guard;
+  guard.Set("session_id", "session-1");
+  guard.Set("allow", std::move(allow));
+  return guard;
+}
+
+base::ListValue OneRule(const std::string& rule) {
+  base::ListValue allow;
+  allow.Append(rule);
+  return allow;
+}
+
+TEST_F(NexusShellBridgeAdapterTest, SpawnRefusesAMalformedOrConfinedGuard) {
+  base::DictValue relative = ConfinedSpawnPayload(
+      ConfinementInput("none", "C:\\work\\project", "session-1"));
+  relative.Set("guard", GuardInput(OneRule("project")));
+  Dispatch("spawn", std::move(relative));
+  EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+
+  base::DictValue confined = ConfinedSpawnPayload(ConfinementInput(
+      "workspace-write", "C:\\work\\project", "session-1"));
+  confined.Set("guard", GuardInput(OneRule("C:\\work\\project")));
+  Dispatch("spawn", std::move(confined));
+  EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+  EXPECT_EQ(delegate_.error_count, 2);
+
+  // With confinement `none` a well-formed guard passes validation and stops
+  // at the missing shell service.
+  base::DictValue plain = ConfinedSpawnPayload(
+      ConfinementInput("none", "C:\\work\\project", "session-1"));
+  plain.Set("guard", GuardInput(OneRule("C:\\work\\project")));
+  Dispatch("spawn", std::move(plain));
+  EXPECT_NE(delegate_.last_error_code, "INVALID_ARGS");
+}
+
 // A pty child is interactive: the one-shot stdin inputs and `persist` make
 // no sense with it and are refused before anything is launched.
 TEST_F(NexusShellBridgeAdapterTest, PtyRefusesPersistAndStdinInputs) {
@@ -407,6 +449,37 @@ TEST_F(NexusShellBridgeAdapterTest, TeardownKillsAPtyStream) {
   EXPECT_TRUE(WaitUntil(base::BindRepeating(
       [](base::ProcessId pid) { return !ProcessIsAlive(pid); }, child)))
       << "waitfor.exe " << child << " outlived the adapter";
+}
+
+// The exit event of a guarded stream carries the guard's facts.
+TEST_F(NexusShellBridgeAdapterTest, AGuardedStreamExitCarriesTheGuard) {
+  mojo::PendingRemote<mojom::NexusShellService> service_remote;
+  NexusShellServiceImpl service(
+      service_remote.InitWithNewPipeAndPassReceiver());
+  RecordingDelegate delegate;
+  auto adapter = std::make_unique<NexusShellBridgeAdapter>(&delegate, nullptr);
+  adapter->SetShellServiceForTesting(std::move(service_remote));
+
+  base::ScopedTempDir root;
+  ASSERT_TRUE(root.CreateUniqueTempDir());
+  base::DictValue payload;
+  payload.Set("file", "cmd");
+  base::ListValue args;
+  args.Append("/c");
+  args.Append("echo nexus-guarded");
+  payload.Set("args", std::move(args));
+  payload.Set("cwd", root.GetPath().AsUTF8Unsafe());
+  payload.Set("guard", GuardInput(OneRule(root.GetPath().AsUTF8Unsafe())));
+  DispatchTo(*adapter, "spawn", std::move(payload));
+  ASSERT_TRUE(WaitUntil(base::BindRepeating(
+      [](RecordingDelegate* d) { return d->exit_event.has_value(); },
+      &delegate)))
+      << "no exit event: " << delegate.last_error_code << " "
+      << delegate.last_error_message;
+  const base::DictValue* guard = delegate.exit_event->FindDict("guard");
+  ASSERT_TRUE(guard);
+  EXPECT_TRUE(guard->FindBool("applied").has_value());
+  EXPECT_TRUE(guard->FindInt("refusedCount").has_value());
 }
 
 #endif  // BUILDFLAG(IS_WIN)

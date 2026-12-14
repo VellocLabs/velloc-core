@@ -7,6 +7,7 @@
 #include "base/i18n/language_tag.h"
 #include "base/i18n/tag_converters.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_memory_purge_gate.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_render_cache_hooks.h"
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
@@ -246,6 +247,12 @@ base::DictValue BuildNexusHostManifest(
   if (features.pty_supported) {
     primitives.Append("shell.spawn.pty");
   }
+#if BUILDFLAG(IS_WIN)
+  // exec.bash / exec.powerShell / shell.spawn guard: the write guard (F-45),
+  // Windows only (an older host would ignore the input and run unguarded).
+  primitives.Append("exec.guard");
+  primitives.Append("shell.spawn.guard");
+#endif
   // A debug build offers the memory purge only to a test run (P-3).
   if (MemoryPurgeEnabledInThisProcess()) {
     const size_t before = primitives.size();

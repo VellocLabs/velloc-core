@@ -1,0 +1,287 @@
+// Copyright 2026 VellocLabs
+// Use of this source code is governed by the Apache License, Version 2.0,
+// which can be found in the LICENSE file.
+
+// The write guard (F-45) end to end: a guarded child started through the
+// shell service's runner, over a temporary project/outside pair.
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+#include "base/base_paths.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/test/task_environment.h"
+#include "custom_browser/utility/nexus/shell/child_process_runner.h"
+#include "custom_browser/utility/nexus/shell/write_guard/write_guard_launch.h"
+#include "testing/gtest/include/gtest/gtest.h"
+
+namespace nexus {
+namespace {
+
+constexpr unsigned long kDenied = ERROR_ACCESS_DENIED;
+
+class WriteGuardTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(temp_.CreateUniqueTempDir());
+    // Long paths: ScopedTempDir may hand back an 8.3 form.
+    wchar_t long_path[MAX_PATH * 2] = {};
+    ::GetLongPathNameW(temp_.GetPath().value().c_str(), long_path,
+                       MAX_PATH * 2);
+    base_ = base::FilePath(long_path);
+    project_ = base_.Append(L"project dir");
+    outside_ = base_.Append(L"outside dir");
+    ASSERT_TRUE(base::CreateDirectory(project_));
+    ASSERT_TRUE(base::CreateDirectory(outside_));
+    ASSERT_TRUE(base::WriteFile(outside_.Append(L"existing.txt"), "x"));
+    ASSERT_TRUE(base::WriteFile(project_.Append(L"inside.txt"), "x"));
+    base::FilePath exe_dir;
+    ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_dir));
+    ops_ = exe_dir.Append(L"write_guard_test_ops.exe");
+    ASSERT_TRUE(base::PathExists(ops_));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"velloc_write_guard64.dll")));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"velloc_write_guard32.dll")));
+    WriteGuardCall::SetDllDirForTesting(exe_dir);
+    allow_ = {project_};
+  }
+
+  void TearDown() override {
+    WriteGuardCall::SetDllDirForTesting(base::FilePath());
+  }
+
+  // Runs `command_line` guarded; returns the outcome.
+  ChildProcessOutcome Run(const std::wstring& command_line) {
+    ChildProcessRequest request;
+    request.command_line = command_line;
+    request.exe = base::FilePath(command_line.substr(0, command_line.find(L' ')));
+    request.cwd = project_;
+    request.inherit_environment = true;
+    request.timeout = base::Seconds(60);
+    request.max_output_bytes = 64 * 1024;
+    request.write_guard_allow = allow_;
+    return RunChildProcess(request);
+  }
+
+  std::wstring Quoted(const base::FilePath& path) {
+    return L"\"" + path.value() + L"\"";
+  }
+
+  // Runs one write_guard_test_ops operation guarded; returns its result
+  // code, or ~0 when it printed none.
+  unsigned long Op(const std::wstring& op,
+                   const std::vector<std::wstring>& args,
+                   ChildProcessOutcome* out = nullptr) {
+    std::wstring line = Quoted(ops_) + L" --op " + op;
+    for (const std::wstring& arg : args) {
+      line += L" \"" + arg + L"\"";
+    }
+    ChildProcessOutcome outcome = Run(line);
+    const std::string output(outcome.stdout_bytes.begin(),
+                             outcome.stdout_bytes.end());
+    if (out) {
+      *out = std::move(outcome);
+    }
+    const size_t at = output.find("result=");
+    if (at == std::string::npos) {
+      return ~0UL;
+    }
+    unsigned value = 0;
+    base::StringToUint(
+        base::TrimWhitespaceASCII(output.substr(at + 7), base::TRIM_ALL),
+        &value);
+    return value;
+  }
+
+  base::test::TaskEnvironment task_environment_;
+  base::ScopedTempDir temp_;
+  base::FilePath base_;
+  base::FilePath project_;
+  base::FilePath outside_;
+  base::FilePath ops_;
+  std::vector<base::FilePath> allow_;
+};
+
+TEST_F(WriteGuardTest, RefusesWritesOutsideAndReportsThem) {
+  const std::wstring in = project_.value();
+  const std::wstring out = outside_.value();
+  EXPECT_EQ(0UL, Op(L"write", {in + L"\\new.txt"}));
+  EXPECT_EQ(0UL, Op(L"read", {out + L"\\existing.txt"}));
+  EXPECT_EQ(kDenied, Op(L"mkdir", {out + L"\\dir"}));
+  EXPECT_EQ(kDenied, Op(L"delete", {out + L"\\existing.txt"}));
+  EXPECT_EQ(kDenied, Op(L"rename", {in + L"\\inside.txt", out + L"\\m.txt"}));
+  EXPECT_EQ(0UL, Op(L"copy", {out + L"\\existing.txt", in + L"\\c.txt"}));
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\..\\outside dir\\dots.txt"}));
+  EXPECT_EQ(0UL, Op(L"write", {L"NUL"}));
+
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(kDenied, Op(L"write", {out + L"\\new.txt"}, &outcome));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"new.txt")));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_TRUE(outcome.write_guard->applied);
+  EXPECT_TRUE(outcome.write_guard->reason.empty());
+  EXPECT_GE(outcome.write_guard->refused_count, 1u);
+  ASSERT_FALSE(outcome.write_guard->refused.empty());
+  EXPECT_TRUE(base::FilePath::CompareEqualIgnoreCase(
+      outcome.write_guard->refused[0].value(),
+      outside_.Append(L"new.txt").value()));
+}
+
+// A pre-existing hard link inside that names a file outside: writing
+// through it would change the outside file.
+TEST_F(WriteGuardTest, RefusesADataWriteThroughAHardLinkToOutside) {
+  ASSERT_TRUE(::CreateHardLinkW(
+      project_.Append(L"store-link.txt").value().c_str(),
+      outside_.Append(L"existing.txt").value().c_str(), nullptr));
+  EXPECT_EQ(kDenied,
+            Op(L"write", {project_.Append(L"store-link.txt").value()}));
+  std::string content;
+  base::ReadFileToString(outside_.Append(L"existing.txt"), &content);
+  EXPECT_EQ("x", content);
+  // A link whose every name is inside is an ordinary file.
+  ASSERT_TRUE(::CreateHardLinkW(project_.Append(L"twin.txt").value().c_str(),
+                                project_.Append(L"inside.txt").value().c_str(),
+                                nullptr));
+  EXPECT_EQ(0UL, Op(L"write", {project_.Append(L"twin.txt").value()}));
+}
+
+TEST_F(WriteGuardTest, AWildcardRuleMatchesOneComponent) {
+  ASSERT_TRUE(base::CreateDirectory(outside_.Append(L"cache-a").Append(L"x")));
+  ASSERT_TRUE(base::CreateDirectory(outside_.Append(L"other")));
+  allow_.push_back(outside_.Append(L"cache-*"));
+  const std::wstring out = outside_.value();
+  EXPECT_EQ(0UL, Op(L"write", {out + L"\\cache-a\\x\\f.txt"}));
+  EXPECT_EQ(kDenied, Op(L"write", {out + L"\\other\\f.txt"}));
+  EXPECT_EQ(kDenied, Op(L"write", {out + L"\\cache.txt"}));
+}
+
+// The rule is read when the process starts, before the folder exists; the
+// process then makes the folder and writes in it.
+TEST_F(WriteGuardTest, AFolderThatDoesNotExistYetCanBeAllowed) {
+  ASSERT_TRUE(base::CreateDirectory(outside_.Append(L"later")));
+  const base::FilePath later = outside_.Append(L"later").Append(L"deeper");
+  allow_.push_back(later);
+  Run(L"cmd.exe /d /c \"mkdir \"" + later.value() + L"\" && echo x> \"" +
+      later.Append(L"f.txt").value() + L"\" & echo x> \"" +
+      outside_.Append(L"later").Append(L"g.txt").value() + L"\"\"");
+  EXPECT_TRUE(base::PathExists(later.Append(L"f.txt")));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"later").Append(L"g.txt")));
+}
+
+TEST_F(WriteGuardTest, ReachesChildrenOfBothBitnesses) {
+  const std::wstring out = outside_.value();
+  const std::wstring in = project_.value();
+  Run(L"cmd.exe /d /c \"echo x> \"" + out + L"\\cmd.txt\"\"");
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"cmd.txt")));
+  Run(L"cmd.exe /d /c \"echo x> \"" + in + L"\\cmd.txt\"\"");
+  EXPECT_TRUE(base::PathExists(project_.Append(L"cmd.txt")));
+  Run(L"cmd.exe /d /c cmd.exe /d /c \"echo x> \"" + out + L"\\gc.txt\"\"");
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"gc.txt")));
+
+  const std::wstring wow = L"C:\\Windows\\SysWOW64\\cmd.exe";
+  if (base::PathExists(base::FilePath(wow))) {
+    ChildProcessOutcome outcome =
+        Run(L"cmd.exe /d /c " + wow + L" /d /c \"echo x> \"" + out +
+            L"\\wow.txt\"\"");
+    EXPECT_FALSE(base::PathExists(outside_.Append(L"wow.txt")));
+    ASSERT_TRUE(outcome.write_guard);
+    EXPECT_TRUE(outcome.write_guard->reason.empty())
+        << outcome.write_guard->reason;
+    Run(wow + L" /d /c \"echo x> \"" + out + L"\\wow-first.txt\"\"");
+    EXPECT_FALSE(base::PathExists(outside_.Append(L"wow-first.txt")));
+    Run(wow + L" /d /c \"echo x> \"" + in + L"\\wow.txt\"\"");
+    EXPECT_TRUE(base::PathExists(project_.Append(L"wow.txt")));
+  }
+}
+
+// A rule whose only existing ancestor is the drive root still holds.
+TEST_F(WriteGuardTest, AFolderUnderTheDriveRootCanBeAllowed) {
+  const std::wstring drive = base_.value().substr(0, 3);
+  const base::FilePath top(drive + L"velloc-guard-test-" +
+                           base_.BaseName().value());
+  ASSERT_FALSE(base::PathExists(top));
+  const base::FilePath later = top.Append(L"deeper");
+  allow_.push_back(top);
+  const base::FilePath sibling(top.value() + L"-sibling");
+  ChildProcessOutcome outcome =
+      Run(L"cmd.exe /d /c \"mkdir \"" + later.value() + L"\" && echo x> \"" +
+          later.Append(L"f.txt").value() + L"\" & mkdir \"" + sibling.value() +
+          L"\"\"");
+  const bool written = base::PathExists(later.Append(L"f.txt"));
+  const bool sibling_made = base::PathExists(sibling);
+  base::DeletePathRecursively(top);
+  base::DeletePathRecursively(sibling);
+  EXPECT_TRUE(written);
+  EXPECT_FALSE(sibling_made);
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_TRUE(outcome.write_guard->applied) << outcome.write_guard->reason;
+}
+
+// A wildcard as the first folder matches below the drive root, not below
+// the current folder.
+TEST_F(WriteGuardTest, AWildcardRightAfterTheDriveMatchesFromTheRoot) {
+  const std::wstring path = project_.value();
+  const size_t second = path.find(L'\\', 3);
+  ASSERT_NE(second, std::wstring::npos);
+  allow_ = {base::FilePath(path.substr(0, 3) + L"*" + path.substr(second))};
+  EXPECT_EQ(0UL, Op(L"write", {path + L"\\root-wild.txt"}));
+  EXPECT_EQ(kDenied, Op(L"write", {outside_.value() + L"\\root-wild.txt"}));
+}
+
+// Fails open: without the DLL the command still runs, unguarded, and the
+// report says why.
+TEST_F(WriteGuardTest, RunsUnguardedWhenTheDllIsMissing) {
+  WriteGuardCall::SetDllDirForTesting(base_.Append(L"no-dll-here"));
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(0UL, Op(L"write", {outside_.Append(L"open.txt").value()},
+                    &outcome));
+  EXPECT_TRUE(outcome.launched);
+  EXPECT_TRUE(base::PathExists(outside_.Append(L"open.txt")));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_FALSE(outcome.write_guard->applied);
+  EXPECT_EQ(outcome.write_guard->reason, kWriteGuardDllMissingReason);
+}
+
+// The rules travel in the process, not in the environment: a guarded
+// child's environment names no allowed folder.
+TEST_F(WriteGuardTest, TheEnvironmentDoesNotCarryTheRules) {
+  ChildProcessOutcome outcome = Run(L"cmd.exe /d /c set");
+  const std::string output(outcome.stdout_bytes.begin(),
+                           outcome.stdout_bytes.end());
+  ASSERT_NE(base::ToLowerASCII(output).find("path="), std::string::npos) << output;
+  EXPECT_EQ(
+      base::ToLowerASCII(output).find(base::ToLowerASCII(
+          base::WideToUTF8(project_.BaseName().value()))),
+      std::string::npos)
+      << output;
+}
+
+// Rename and link destinations and attribute changes outside are refused
+// like writes; a name relative to an open folder outside is resolved first.
+TEST_F(WriteGuardTest, RefusesLinksAttributesAndRelativeNamesOutside) {
+  const std::wstring in = project_.value();
+  const std::wstring out = outside_.value();
+  EXPECT_EQ(kDenied,
+            Op(L"hardlink", {out + L"\\link.txt", in + L"\\inside.txt"}));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"link.txt")));
+  EXPECT_EQ(0UL,
+            Op(L"hardlink", {in + L"\\link.txt", in + L"\\inside.txt"}));
+  EXPECT_EQ(kDenied, Op(L"setattr", {out + L"\\existing.txt"}));
+  EXPECT_EQ(0UL, Op(L"setattr", {in + L"\\inside.txt"}));
+  ASSERT_TRUE(base::CreateDirectory(outside_.Append(L"keep")));
+  EXPECT_EQ(kDenied, Op(L"rmdir", {out + L"\\keep"}));
+  EXPECT_TRUE(base::PathExists(outside_.Append(L"keep")));
+  EXPECT_NE(0UL, Op(L"rootrel", {out, L"rel.txt"}));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"rel.txt")));
+  EXPECT_EQ(0UL, Op(L"rootrel", {in, L"rel.txt"}));
+}
+
+}  // namespace
+}  // namespace nexus

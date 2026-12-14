@@ -499,7 +499,16 @@ ChildProcessOutcome RunChildProcessWithOutput(
   // unused on this path but left intact to document the intended stdio wiring
   // and keep the POSIX branch (which does use `options`) unchanged.
   base::Process process;
-  if (request.confinement) {
+  std::optional<WriteGuardCall> guard;
+  bool guard_job_assigned = false;
+  if (request.write_guard_allow) {
+    guard.emplace(*request.write_guard_allow, WriteGuardCall::DefaultDllDir());
+    process = guard->Launch(WindowsCommandLineFor(request), request.cwd,
+                            request.env, request.inherit_environment,
+                            stdin_handle.get(), stdout_handle.get(),
+                            stderr_handle.get(), job.get(),
+                            &guard_job_assigned);
+  } else if (request.confinement) {
     // A confined child is created inside the job; without one it is not
     // launched at all.
     scoped_refptr<ConfinedToken> confined_token =
@@ -536,7 +545,9 @@ ChildProcessOutcome RunChildProcessWithOutput(
   // codepath in base::LaunchProcess yet — accept the race for now and
   // log so it's diagnosable from the wild.
   bool job_assigned = false;
-  if (request.confinement) {
+  if (guard) {
+    job_assigned = guard_job_assigned;
+  } else if (request.confinement) {
     job_assigned = process.IsValid();
   } else if (process.IsValid() && job.is_valid()) {
     job_assigned = AssignProcessToJob(job.get(), process.Handle());
@@ -674,6 +685,16 @@ ChildProcessOutcome RunChildProcessWithOutput(
   if (!stdin_path.empty()) {
     base::DeleteFile(stdin_path);
   }
+#if BUILDFLAG(IS_WIN)
+  if (guard) {
+    outcome.write_guard = guard->Finish();
+  }
+#else
+  if (request.write_guard_allow) {
+    outcome.write_guard =
+        WriteGuardCall(*request.write_guard_allow, base::FilePath()).Finish();
+  }
+#endif
 
   return outcome;
 }

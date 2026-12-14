@@ -1947,5 +1947,156 @@ TEST(NexusShellServiceImplTest, ConfinementBackendReportsNoBackendWithoutOne) {
 #endif
 }
 
+#if BUILDFLAG(IS_WIN)
+
+// The guarded shell options (F-45): `cmd /C <script>` in `cwd`, writes
+// allowed under `allow`.
+mojom::ShellSpawnOptionsPtr GuardedShellOptions(
+    const base::FilePath& cwd,
+    const std::string& script,
+    std::vector<base::FilePath> allow) {
+  auto options = mojom::ShellSpawnOptions::New();
+  options->command = "cmd";
+  options->args = {"/C", script};
+  options->cwd = cwd;
+  options->use_shell = false;
+  options->timeout_ms = 30000;
+  options->max_output_bytes = 4096;
+  auto guard = mojom::ShellWriteGuardPolicy::New();
+  guard->session_id = "session-guard";
+  guard->allow = std::move(allow);
+  options->write_guard = std::move(guard);
+  return options;
+}
+
+TEST(NexusShellServiceImplTest, ExecRefusesAMalformedWriteGuard) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(MakeScratchDir(tmp));
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  WaitForCapabilities(remote);
+
+  const std::vector<std::vector<base::FilePath>> bad = {
+      {},
+      {base::FilePath(L"relative\\dir")},
+      {tmp.GetPath().Append(L"..").Append(L"up")}};
+  for (const std::vector<base::FilePath>& allow : bad) {
+    const ExecResponse response =
+        RunExec(remote, GuardedShellOptions(tmp.GetPath(), "echo x", allow));
+    EXPECT_FALSE(response.ok);
+    EXPECT_EQ(response.error_code.value_or(""), "INVALID_ARGS");
+  }
+}
+
+TEST(NexusShellServiceImplTest, ExecReportsTheWriteGuardFacts) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(MakeScratchDir(tmp));
+  const base::FilePath scratch = base::MakeLongFilePath(tmp.GetPath());
+  const base::FilePath project = scratch.Append(L"project");
+  const base::FilePath outside = scratch.Append(L"outside");
+  ASSERT_TRUE(base::CreateDirectory(project));
+  ASSERT_TRUE(base::CreateDirectory(outside));
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  WaitForCapabilities(remote);
+
+  const ExecResponse response = RunExec(
+      remote,
+      GuardedShellOptions(
+          project,
+          "echo x>" + outside.Append(L"f.txt").AsUTF8Unsafe(),
+          {project}));
+  ASSERT_TRUE(response.ok) << response.error_message.value_or("");
+  ASSERT_TRUE(response.result && response.result->exit);
+  ASSERT_TRUE(response.result->exit->write_guard);
+  EXPECT_TRUE(response.result->exit->write_guard->applied)
+      << response.result->exit->write_guard->reason;
+  EXPECT_GE(response.result->exit->write_guard->refused_count, 1u);
+  EXPECT_FALSE(base::PathExists(outside.Append(L"f.txt")));
+}
+
+// The streaming path guards its child and reports on the exit event.
+TEST(NexusShellServiceImplTest, StreamSpawnGuardsTheChildAndReportsOnExit) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(MakeScratchDir(tmp));
+  const base::FilePath scratch = base::MakeLongFilePath(tmp.GetPath());
+  const base::FilePath project = scratch.Append(L"project");
+  const base::FilePath outside = scratch.Append(L"outside");
+  ASSERT_TRUE(base::CreateDirectory(project));
+  ASSERT_TRUE(base::CreateDirectory(outside));
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  WaitForCapabilities(remote);
+
+  RecordingStreamClient client;
+  mojo::Receiver<mojom::NexusStreamingProcessClient> client_receiver(&client);
+  mojo::Remote<mojom::NexusStreamingProcess> controller;
+  base::RunLoop exit_loop;
+  client.on_exit = exit_loop.QuitClosure();
+  remote->StreamSpawn(
+      GuardedShellOptions(
+          project,
+          "echo x>" + outside.Append(L"f.txt").AsUTF8Unsafe() +
+              " & echo x>" + project.Append(L"f.txt").AsUTF8Unsafe(),
+          {project}),
+      controller.BindNewPipeAndPassReceiver(),
+      client_receiver.BindNewPipeAndPassRemote(),
+      base::BindLambdaForTesting(
+          [&](bool ok, const std::optional<std::string>& error_code,
+              const std::optional<std::string>& error_message,
+              const std::optional<std::string>&) {
+            ASSERT_TRUE(ok) << error_code.value_or("") << ": "
+                            << error_message.value_or("");
+          }));
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, exit_loop.QuitClosure(), base::Seconds(30));
+  exit_loop.Run();
+  ASSERT_TRUE(client.exited) << "the guarded stream never exited";
+  ASSERT_TRUE(client.exited->write_guard);
+  EXPECT_TRUE(client.exited->write_guard->applied)
+      << client.exited->write_guard->reason;
+  EXPECT_GE(client.exited->write_guard->refused_count, 1u);
+  EXPECT_FALSE(base::PathExists(outside.Append(L"f.txt")));
+  EXPECT_TRUE(base::PathExists(project.Append(L"f.txt")));
+}
+
+TEST(NexusShellServiceImplTest, StreamSpawnPtyRefusesAWriteGuard) {
+  if (!PtyConsoleHost::Get().available()) {
+    GTEST_SKIP() << "no pseudoconsole host on this machine";
+  }
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(MakeScratchDir(tmp));
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+
+  auto size = mojom::PtySize::New();
+  size->cols = 80;
+  size->rows = 24;
+  RecordingStreamClient client;
+  mojo::Receiver<mojom::NexusStreamingProcessClient> client_receiver(&client);
+  mojo::Remote<mojom::NexusStreamingProcess> controller;
+  base::RunLoop loop;
+  remote->StreamSpawnPty(
+      GuardedShellOptions(tmp.GetPath(), "echo x", {tmp.GetPath()}),
+      std::move(size), controller.BindNewPipeAndPassReceiver(),
+      client_receiver.BindNewPipeAndPassRemote(),
+      base::BindLambdaForTesting(
+          [&](bool ok, const std::optional<std::string>& error_code,
+              const std::optional<std::string>&,
+              const std::optional<std::string>&) {
+            EXPECT_FALSE(ok);
+            EXPECT_EQ(error_code.value_or(""), "INVALID_ARGS");
+            loop.Quit();
+          }));
+  loop.Run();
+  EXPECT_EQ(client.launched, 0);
+}
+
+#endif  // BUILDFLAG(IS_WIN)
+
 }  // namespace
 }  // namespace nexus

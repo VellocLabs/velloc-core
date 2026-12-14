@@ -1,0 +1,60 @@
+# Copyright 2026 VellocLabs
+# Use of this source code is governed by the Apache License, Version 2.0,
+# which can be found in the LICENSE file.
+
+# Microsoft Detours (MIT), built for whichever Windows toolchain references
+# it: with the default CRT, or the static one.
+template("detours_source_set") {
+  source_set(target_name) {
+    sources = [
+      "src/creatwth.cpp",
+      "src/detours.cpp",
+      "src/detours.h",
+      "src/detver.h",
+      "src/disasm.cpp",
+      "src/image.cpp",
+      "src/modules.cpp",
+    ]
+
+    # creatwth.cpp includes uimports.cpp twice, for 32- and 64-bit images.
+    inputs = [ "src/uimports.cpp" ]
+    public_configs = [ ":detours_public" ]
+    configs -= [
+      "//build/config/clang:find_bad_constructs",
+      "//build/config/clang:unsafe_buffers",
+      "//build/config/compiler:chromium_code",
+      "//build/config/sanitizers:default_sanitizer_flags",
+    ]
+    configs += [ "//build/config/compiler:no_chromium_code" ]
+    if (invoker.static_crt) {
+      configs -= [ "//build/config/win:default_crt" ]
+      configs += [ "//build/config/win:static_crt" ]
+    }
+
+    # Last, so it overrides the warnings the configs above turn on.
+    configs += [ ":detours_warnings" ]
+    forward_variables_from(invoker, [ "visibility" ])
+  }
+}
+
+# For the shell service, which puts the guard into the first process.
+detours_source_set("detours") {
+  static_crt = false
+  visibility = [ "//custom_browser/utility/nexus/shell:*" ]
+}
+
+# For the guard DLL, which loads into any process with only system DLLs
+# beside it.
+detours_source_set("detours_static_crt") {
+  static_crt = true
+  visibility = [ "//custom_browser/utility/nexus/shell:*" ]
+}
+
+config("detours_warnings") {
+  # Vendored code, kept unmodified.
+  cflags = [ "-Wno-everything" ]
+}
+
+config("detours_public") {
+  include_dirs = [ "src" ]
+}

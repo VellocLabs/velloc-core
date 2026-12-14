@@ -21,6 +21,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "custom_browser/browser/nexus/api/shell/confinement_policy_input.h"
+#include "custom_browser/browser/nexus/api/shell/write_guard_input.h"
 #include "custom_browser/browser/nexus/tools/nexus_ripgrep_runner.h"
 #include "custom_browser/browser/nexus/tools/process_tool/nexus_shell_service_launcher.h"
 #include "custom_browser/browser/nexus/tools/tool_session.h"
@@ -132,7 +133,8 @@ mojom::ShellSpawnOptionsPtr BuildForegroundShellOptions(
     const std::string& session_env_json,
     int timeout_ms,
     bool use_shell,
-    const mojom::ConfinementPolicyPtr& confinement) {
+    const mojom::ConfinementPolicyPtr& confinement,
+    const mojom::ShellWriteGuardPolicyPtr& write_guard) {
   auto options = mojom::ShellSpawnOptions::New();
   options->command = std::move(command);
   options->args = std::move(args);
@@ -143,6 +145,9 @@ mojom::ShellSpawnOptionsPtr BuildForegroundShellOptions(
   options->max_output_bytes = static_cast<uint32_t>(kMaxOutputBytes);
   if (confinement) {
     options->confinement = confinement.Clone();
+  }
+  if (write_guard) {
+    options->write_guard = write_guard.Clone();
   }
   return options;
 }
@@ -158,6 +163,27 @@ bool TakeShellToolConfinement(const std::optional<base::DictValue>& input,
   if (!read.ok || (hook_run && read.policy)) {
     base::DictValue params;
     params.Set("reason", "confinement_invalid");
+    std::move(*done).Reject("invalid_args", std::move(params));
+    return false;
+  }
+  *policy = std::move(read.policy);
+  return true;
+}
+
+bool TakeShellToolWriteGuard(const std::optional<base::DictValue>& input,
+                             bool hook_run,
+                             const mojom::ConfinementPolicyPtr& confinement,
+                             mojom::ShellWriteGuardPolicyPtr* policy,
+                             ToolCallback* done) {
+  if (!input.has_value()) {
+    return true;
+  }
+  WriteGuardInput read = ReadWriteGuardInput(*input);
+  const bool confined =
+      confinement && confinement->level != mojom::ConfinementLevel::kNone;
+  if (!read.ok || hook_run || confined) {
+    base::DictValue params;
+    params.Set("reason", "guard_invalid");
     std::move(*done).Reject("invalid_args", std::move(params));
     return false;
   }
@@ -614,6 +640,13 @@ void ProcessTool::RunBashOnUI(::nexus::generated::ExecBashInput input,
           &confinement, &done)) {
     return;
   }
+  mojom::ShellWriteGuardPolicyPtr write_guard;
+  if (!TakeShellToolWriteGuard(
+          input.guard,
+          input.hook_shell.has_value() && IsKnownHookShellId(*input.hook_shell),
+          confinement, &write_guard, &done)) {
+    return;
+  }
 
   ToolSession* session = GetSession();
   // Per-call cwd override: a worktree-isolated subagent sets `cwd` so its
@@ -689,7 +722,7 @@ void ProcessTool::RunBashOnUI(::nexus::generated::ExecBashInput input,
   mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
       std::move(invocation.command), std::move(invocation.args), cwd,
       input.session_env.value_or(std::string()), timeout_ms, use_shell,
-      confinement);
+      confinement, write_guard);
   // Foreground Bash uses Spawn + ReadBackgroundOutput polling so it can emit
   // live progress; `timeout_ms` is the utility's hard kill. (The old
   // auto-background-on-timeout handoff is gone with the host registry: the
@@ -828,6 +861,11 @@ void ProcessTool::RunPowerShellOnUI(::nexus::generated::ExecPowerShellInput inpu
                                 &confinement, &done)) {
     return;
   }
+  mojom::ShellWriteGuardPolicyPtr write_guard;
+  if (!TakeShellToolWriteGuard(input.guard, /*hook_run=*/false, confinement,
+                               &write_guard, &done)) {
+    return;
+  }
 
   ToolSession* session = GetSession();
   // Per-call cwd override: a worktree-isolated subagent sets `cwd` so its
@@ -865,7 +903,8 @@ void ProcessTool::RunPowerShellOnUI(::nexus::generated::ExecPowerShellInput inpu
   // Windows PowerShell (powershell) if pwsh isn't installed.
   LaunchPowerShellAttempt(input.command, std::move(cwd), timeout_ms, "pwsh",
                           input.session_env.value_or(std::string()),
-                          std::move(confinement), std::move(done));
+                          std::move(confinement), std::move(write_guard),
+                            std::move(done));
 }
 
 void ProcessTool::LaunchPowerShellAttempt(std::string command,
@@ -874,6 +913,7 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
                                           std::string shell_id,
                                           std::string session_env,
                                           mojom::ConfinementPolicyPtr confinement,
+                                          mojom::ShellWriteGuardPolicyPtr write_guard,
                                           ToolCallback done) {
   if (!launcher_) {
     std::move(done).Reject(kProcessUnavailableCode, base::DictValue());
@@ -888,7 +928,7 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
   // one for the fallback attempt.
   mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
       std::move(inv.command), std::move(inv.args), cwd, session_env,
-      timeout_ms, /*use_shell=*/false, confinement);
+      timeout_ms, /*use_shell=*/false, confinement, write_guard);
 
   mojo::Remote<mojom::NexusShellService>& remote = launcher_->GetService();
 
@@ -897,7 +937,8 @@ void ProcessTool::LaunchPowerShellAttempt(std::string command,
       base::BindOnce(&ProcessTool::OnPowerShellForegroundSpawnDone,
                      weak_ptr_factory_.GetWeakPtr(), std::move(done), command,
                      std::move(cwd), timeout_ms, shell_id,
-                     std::move(session_env), std::move(confinement)));
+                     std::move(session_env), std::move(confinement),
+                     std::move(write_guard)));
 }
 
 void ProcessTool::OnPowerShellExecDone(
@@ -908,6 +949,7 @@ void ProcessTool::OnPowerShellExecDone(
     std::string attempted_shell,
     std::string session_env,
     mojom::ConfinementPolicyPtr confinement,
+    mojom::ShellWriteGuardPolicyPtr write_guard,
     base::TimeTicks start_time,
     bool ok,
     mojom::ShellExecResultPtr result,
@@ -922,7 +964,8 @@ void ProcessTool::OnPowerShellExecDone(
        *error_code == "COMMAND_NOT_ALLOWED")) {
     LaunchPowerShellAttempt(std::move(command), std::move(cwd), timeout_ms,
                             "powershell", std::move(session_env),
-                            std::move(confinement), std::move(done));
+                            std::move(confinement), std::move(write_guard),
+                            std::move(done));
     return;
   }
 
@@ -943,6 +986,7 @@ void ProcessTool::OnPowerShellForegroundSpawnDone(
     std::string attempted_shell,
     std::string session_env,
     mojom::ConfinementPolicyPtr confinement,
+    mojom::ShellWriteGuardPolicyPtr write_guard,
     bool ok,
     const std::optional<std::string>& shell_id,
     const std::optional<std::string>& error_code,
@@ -953,7 +997,8 @@ void ProcessTool::OnPowerShellForegroundSpawnDone(
        *error_code == "COMMAND_NOT_ALLOWED")) {
     LaunchPowerShellAttempt(std::move(command), std::move(cwd), timeout_ms,
                             "powershell", std::move(session_env),
-                            std::move(confinement), std::move(done));
+                            std::move(confinement), std::move(write_guard),
+                            std::move(done));
     return;
   }
   OnForegroundSpawnDone(std::move(done), std::move(command), base::TimeTicks::Now(),
@@ -1021,6 +1066,9 @@ void ProcessTool::OnBashExecDone(
            result->stdout_truncated || result->stderr_truncated);
   if (!interp.message.empty() && is_error) {
     body.Set("interpretation", interp.message);
+  }
+  if (result->exit && result->exit->write_guard) {
+    body.Set("guard", WriteGuardFactsToValue(*result->exit->write_guard));
   }
 
   // Failures Reject with the same structured params under

@@ -695,3 +695,78 @@ TEST(ProcessToolConfinementTest, ThePolicyReachesTheShellService) {
 
 }  // namespace
 }  // namespace nexus
+
+// =============================================================================
+// Write guard on a foreground shell command (F-45)
+// =============================================================================
+
+namespace nexus {
+namespace {
+
+base::DictValue GuardInput() {
+  base::DictValue input;
+  input.Set("session_id", "session-tool");
+  base::ListValue allow;
+  allow.Append("C:\\work\\project");
+  input.Set("allow", std::move(allow));
+  return input;
+}
+
+TEST(ProcessToolWriteGuardTest, AWellFormedGuardReachesTheOptions) {
+  RejectRecord record;
+  ToolCallback done = RecordReject(&record);
+  mojom::ShellWriteGuardPolicyPtr guard;
+  ASSERT_TRUE(TakeShellToolWriteGuard(GuardInput(), /*hook_run=*/false,
+                                      nullptr, &guard, &done));
+  ASSERT_TRUE(guard);
+  const base::FilePath root(FILE_PATH_LITERAL("C:\\work\\project"));
+  const mojom::ShellSpawnOptionsPtr options = BuildForegroundShellOptions(
+      "bash", {"-c", "ls"}, root, std::string(), 5000, /*use_shell=*/false,
+      nullptr, guard);
+  ASSERT_TRUE(options->write_guard);
+  EXPECT_EQ(options->write_guard->session_id, "session-tool");
+  ASSERT_EQ(options->write_guard->allow.size(), 1u);
+  EXPECT_EQ(options->write_guard->allow[0], root);
+  EXPECT_FALSE(record.rejected);
+
+  mojom::ShellWriteGuardPolicyPtr absent;
+  EXPECT_TRUE(TakeShellToolWriteGuard(std::nullopt, /*hook_run=*/false,
+                                      nullptr, &absent, &done));
+  EXPECT_FALSE(absent);
+}
+
+TEST(ProcessToolWriteGuardTest, AMalformedGuardRejectsTheCall) {
+  RejectRecord record;
+  ToolCallback done = RecordReject(&record);
+  base::DictValue input = GuardInput();
+  input.Set("allow", base::ListValue());
+  mojom::ShellWriteGuardPolicyPtr guard;
+  EXPECT_FALSE(TakeShellToolWriteGuard(std::move(input), /*hook_run=*/false,
+                                       nullptr,
+                                       &guard, &done));
+  EXPECT_TRUE(record.rejected);
+  EXPECT_EQ(record.code, "invalid_args");
+  EXPECT_EQ(*record.params.FindString("reason"), "guard_invalid");
+  EXPECT_FALSE(guard);
+}
+
+TEST(ProcessToolWriteGuardTest, AHookRunOrAConfinedCallTakesNoGuard) {
+  RejectRecord hook;
+  ToolCallback hook_done = RecordReject(&hook);
+  mojom::ShellWriteGuardPolicyPtr guard;
+  EXPECT_FALSE(TakeShellToolWriteGuard(GuardInput(), /*hook_run=*/true,
+                                       nullptr, &guard, &hook_done));
+  EXPECT_TRUE(hook.rejected);
+
+  RejectRecord confined;
+  ToolCallback confined_done = RecordReject(&confined);
+  const mojom::ConfinementPolicyPtr policy =
+      PolicyFor(base::FilePath(FILE_PATH_LITERAL("C:\\work\\project")));
+  EXPECT_FALSE(TakeShellToolWriteGuard(GuardInput(), /*hook_run=*/false,
+                                       policy, &guard, &confined_done));
+  EXPECT_TRUE(confined.rejected);
+  EXPECT_FALSE(guard);
+}
+
+}  // namespace
+}  // namespace nexus

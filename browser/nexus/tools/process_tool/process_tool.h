@@ -32,7 +32,8 @@ std::vector<mojom::ShellEnvEntryPtr> ParseShellEnvJson(const std::string& json);
 // The options of one foreground shell command for NexusShellService: `command`
 // with `args` in `cwd`, `session_env_json` laid over the environment, the
 // tool's output cap, and a copy of `confinement` when the call is confined
-// (F-44). Null `confinement`: the child runs unconfined.
+// (F-44) and of `write_guard` when it is guarded (F-45). Null
+// `confinement`: the child runs unconfined.
 mojom::ShellSpawnOptionsPtr BuildForegroundShellOptions(
     std::string command,
     std::vector<std::string> args,
@@ -40,7 +41,8 @@ mojom::ShellSpawnOptionsPtr BuildForegroundShellOptions(
     const std::string& session_env_json,
     int timeout_ms,
     bool use_shell,
-    const mojom::ConfinementPolicyPtr& confinement);
+    const mojom::ConfinementPolicyPtr& confinement,
+    const mojom::ShellWriteGuardPolicyPtr& write_guard = {});
 
 // Reads the optional `confinement` input of a shell tool call into `*policy`
 // (null when absent or level "none"). `hook_run`: the call is a hook run,
@@ -52,6 +54,16 @@ bool TakeShellToolConfinement(const std::optional<base::DictValue>& input,
                               bool hook_run,
                               mojom::ConfinementPolicyPtr* policy,
                               ToolCallback* done);
+
+// Reads a shell tool's `guard` input (F-45) into `*policy`. A malformed one,
+// one on a hook run, or one beside a confinement other than none rejects
+// `*done` (invalid_args, reason guard_invalid) and returns false. Absent
+// leaves `*policy` null.
+bool TakeShellToolWriteGuard(const std::optional<base::DictValue>& input,
+                             bool hook_run,
+                             const mojom::ConfinementPolicyPtr& confinement,
+                             mojom::ShellWriteGuardPolicyPtr* policy,
+                             ToolCallback* done);
 
 class NexusShellServiceLauncher;
 class ToolSession;  // for CategoryAccessor specialization below
@@ -163,6 +175,7 @@ class ProcessTool : public ToolBase {
                                std::string shell_id,
                                std::string session_env,
                                ::nexus::mojom::ConfinementPolicyPtr confinement,
+                               ::nexus::mojom::ShellWriteGuardPolicyPtr write_guard,
                                ToolCallback done);
 
   // Mojo callback for a PowerShell attempt. If `pwsh` wasn't found, retries
@@ -175,6 +188,7 @@ class ProcessTool : public ToolBase {
                             std::string attempted_shell,
                             std::string session_env,
                             ::nexus::mojom::ConfinementPolicyPtr confinement,
+                            ::nexus::mojom::ShellWriteGuardPolicyPtr write_guard,
                             base::TimeTicks start_time,
                             bool ok,
                             ::nexus::mojom::ShellExecResultPtr result,
@@ -193,6 +207,7 @@ class ProcessTool : public ToolBase {
                                        std::string attempted_shell,
                                        std::string session_env,
                                        ::nexus::mojom::ConfinementPolicyPtr confinement,
+                                       ::nexus::mojom::ShellWriteGuardPolicyPtr write_guard,
                                        bool ok,
                                        const std::optional<std::string>& shell_id,
                                        const std::optional<std::string>& error_code,

@@ -68,6 +68,12 @@
       "type": "object",
       "required": false,
       "description": "{ level, workspace_root, session_id, shape? }: start the child confined (F-44). level is none, read-only or workspace-write; workspace_root is absolute; session_id is non-empty; shape is fence, relaxed or strict, fence when omitted, and an unknown one is refused, never replaced by another. A root prepared for another shape answers WORKSPACE_SHAPE_MISMATCH. A malformed value is INVALID_ARGS; a confined start the host cannot make fails with the service's code and is never made unconfined instead. Advertised as shell.spawn.confinement: an older host would ignore the field and start the child unconfined, so the guest must not send it unless that entry is present."
+    },
+    {
+      "name": "guard",
+      "type": "object",
+      "required": false,
+      "description": "{ session_id, allow }: start the child with the write guard (F-45): the command and every process it starts may write only in the allow folders (absolute paths; '*' matches within one component after the drive). A malformed value is INVALID_ARGS. Fails open: a guard the host cannot set up runs the child unguarded, and the result's guard says so. The exit carries guard: { applied, reason, refused, refusedCount }. Not with a confinement other than none. Advertised as shell.spawn.guard: an older host would ignore the field, so the guest must not send it unless that entry is present."
     }
   ],
   "runtime": {

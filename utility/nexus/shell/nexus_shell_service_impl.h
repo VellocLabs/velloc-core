@@ -136,6 +136,13 @@ class NexusShellServiceImpl : public mojom::NexusShellService {
                         std::string* error_code,
                         std::string* error_message);
 
+  // Copies `options.write_guard` (F-45) into `request`. False, with
+  // `*error_message`, when the guard is malformed or the call is confined.
+  // Never blocks: the guard's files are made by the launch.
+  bool ApplyWriteGuard(const mojom::ShellSpawnOptions& options,
+                       ChildProcessRequest* request,
+                       std::string* error_message);
+
   // The session's private temp directory, created on first use. Blocking.
   SessionTempDir* SessionTempDirFor(const std::string& session_id,
                                     const base::FilePath& workspace_root,

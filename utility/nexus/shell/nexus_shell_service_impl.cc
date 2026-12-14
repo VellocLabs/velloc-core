@@ -30,6 +30,7 @@
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
 #include "custom_browser/utility/nexus/shell/safe_command_policy.h"
 #include "custom_browser/utility/nexus/shell/sandbox/confinement_bridge.h"
+#include "custom_browser/utility/nexus/shell/write_guard/write_guard_facts.h"
 #include "custom_browser/utility/nexus/shell/sandbox/grant_path_rules.h"
 #include "custom_browser/utility/nexus/shell/wrapper_command_line.h"
 #include "mojo/public/cpp/base/big_buffer.h"
@@ -182,6 +183,9 @@ mojom::ShellExecResultPtr ToMojomExecResult(const ChildProcessOutcome& out,
   exit->timed_out = out.timed_out;
   exit->killed = out.killed;
   exit->duration_ms = static_cast<uint64_t>(total_duration.InMilliseconds());
+  if (out.write_guard) {
+    exit->write_guard = WriteGuardFactsToMojom(*out.write_guard);
+  }
   result->exit = std::move(exit);
   result->stdout_buffer = BytesToBigBuffer(out.stdout_bytes);
   result->stderr_buffer = BytesToBigBuffer(out.stderr_bytes);
@@ -905,6 +909,33 @@ SessionTempDir* NexusShellServiceImpl::SessionTempDirFor(
   return &inserted.first->second;
 }
 
+bool NexusShellServiceImpl::ApplyWriteGuard(
+    const mojom::ShellSpawnOptions& options,
+    ChildProcessRequest* request,
+    std::string* error_message) {
+  if (!options.write_guard) {
+    return true;
+  }
+  // Security: one call is confined or guarded, never both; the bridge
+  // refuses the pair too.
+  if (request->confinement) {
+    *error_message = "a confined call cannot also ask for the write guard";
+    return false;
+  }
+  if (options.write_guard->allow.empty()) {
+    *error_message = "guard.allow must name at least one folder";
+    return false;
+  }
+  for (const base::FilePath& rule : options.write_guard->allow) {
+    if (!rule.IsAbsolute() || rule.ReferencesParent()) {
+      *error_message = "guard.allow entries must be absolute paths";
+      return false;
+    }
+  }
+  request->write_guard_allow = options.write_guard->allow;
+  return true;
+}
+
 bool NexusShellServiceImpl::ApplyConfinement(
     const mojom::ConfinementPolicy& policy,
     ChildProcessRequest* request,
@@ -1025,6 +1056,14 @@ void NexusShellServiceImpl::RunExec(mojom::ShellSpawnOptionsPtr options,
       return;
     }
   }
+  {
+    std::string message;
+    if (!ApplyWriteGuard(*options, &request, &message)) {
+      RunErrorReply(std::move(callback), "INVALID_ARGS", message,
+                    /*install_hint=*/std::string());
+      return;
+    }
+  }
 
   const base::TimeTicks dispatch_start = base::TimeTicks::Now();
 
@@ -1131,6 +1170,15 @@ void NexusShellServiceImpl::RunSpawn(mojom::ShellSpawnOptionsPtr options,
                           &message)) {
       std::move(callback).Run(/*ok=*/false, /*shell_id=*/std::nullopt, code,
                               message, /*install_hint=*/std::nullopt);
+      return;
+    }
+  }
+  {
+    std::string message;
+    if (!ApplyWriteGuard(*options, &prep.request, &message)) {
+      std::move(callback).Run(/*ok=*/false, /*shell_id=*/std::nullopt,
+                              "INVALID_ARGS", message,
+                              /*install_hint=*/std::nullopt);
       return;
     }
   }
@@ -1341,6 +1389,9 @@ void NexusShellServiceImpl::ReadBackgroundOutput(
     exit->timed_out = o.timed_out;
     exit->killed = o.killed;
   }
+  if (o.write_guard) {
+    exit->write_guard = WriteGuardFactsToMojom(*o.write_guard);
+  }
   out->exit = std::move(exit);
   std::move(callback).Run(std::move(out));
 }
@@ -1455,6 +1506,14 @@ void NexusShellServiceImpl::RunStreamSpawn(
     return;
   }
 
+  if (pty_size && options->write_guard) {
+    std::move(callback).Run(
+        /*ok=*/false, "INVALID_ARGS",
+        "a pseudoconsole child is not a shell call and is never guarded",
+        /*install_hint=*/std::nullopt);
+    return;
+  }
+
   if (pty_size && options->confinement &&
       options->confinement->level != mojom::ConfinementLevel::kNone) {
     std::move(callback).Run(
@@ -1495,6 +1554,14 @@ void NexusShellServiceImpl::RunStreamSpawn(
     if (!ApplyConfinement(*options->confinement, &prep.request, &code,
                           &message)) {
       std::move(callback).Run(/*ok=*/false, code, message,
+                              /*install_hint=*/std::nullopt);
+      return;
+    }
+  }
+  {
+    std::string message;
+    if (!ApplyWriteGuard(*options, &prep.request, &message)) {
+      std::move(callback).Run(/*ok=*/false, "INVALID_ARGS", message,
                               /*install_hint=*/std::nullopt);
       return;
     }

@@ -67,6 +67,30 @@ struct ConfinementPolicy {
   ConfinementShape shape;
 };
 
+// Write guard (F-45): the folders a guarded shell call may write in. The
+// runtime decides every rule; the host checks only their form.
+struct ShellWriteGuardPolicy {
+  // Non-empty, at most 256 bytes.
+  string session_id;
+  // Absolute paths; a component after the drive may hold "*", which matches
+  // any run of characters within that one component. 1..256 entries.
+  array<mojo_base.mojom.FilePath> allow;
+};
+
+// What a guarded call reports with its exit (F-45). Fails open: `applied`
+// false means the command ran unguarded, `reason` says why.
+struct ShellWriteGuardFacts {
+  bool applied;
+  // "" when nothing went wrong; otherwise "dll-missing", "inject-failed",
+  // "setup-failed" (first process unguarded) or "child-inject-failed" (a
+  // child ran unguarded).
+  string reason;
+  // Up to 20 distinct refused paths, in the order first refused.
+  array<mojo_base.mojom.FilePath> refused;
+  // Every refused write, repeats included.
+  uint32 refused_count;
+};
+
 // What a backend confines, per kind of access. A kind it does not name is as
 // it is for an unconfined call (F-44 R30).
 struct ConfinementConfines {
@@ -217,6 +241,11 @@ struct ShellSpawnOptions {
   // policy describes, or the call fails with a setup error; it never starts
   // unconfined instead. Unset runs the child as this process's own user.
   ConfinementPolicy? confinement;
+
+  // Write guard (F-45): when set, the child and every process it starts run
+  // with the guard, or unguarded when the guard cannot be set up (the exit
+  // says which). Never set together with a confinement other than kNone.
+  ShellWriteGuardPolicy? write_guard;
 };
 
 // Process-exit summary. Exactly one of `code` and `signal` is non-null
@@ -236,6 +265,9 @@ struct ShellExitInfo {
 
   // Wall-clock duration from spawn to exit (or kill).
   uint64 duration_ms;
+
+  // Set only for a call that asked for the write guard (F-45).
+  ShellWriteGuardFacts? write_guard;
 };
 
 // Result of a one-shot `Exec` call.

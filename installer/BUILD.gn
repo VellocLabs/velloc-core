@@ -19,7 +19,17 @@ copy("bundled_binaries") {
     "bundled/rg.exe",
   ]
   outputs = [ "$root_out_dir/{{source_file_part}}" ]
-  deps = [ ":console_host" ]
+  deps = [
+    ":console_host",
+    ":detours_license",
+  ]
+}
+
+# The licence of Detours, which the shell write guard's DLL pair links in
+# (//custom_browser/utility/nexus/shell:write_guard_dlls).
+copy("detours_license") {
+  sources = [ "//custom_browser/third_party/detours/LICENSE.md" ]
+  outputs = [ "$root_out_dir/detours-LICENSE-MIT" ]
 }
 
 # Windows Terminal's console host for the terminal's pseudoconsole (F-31).

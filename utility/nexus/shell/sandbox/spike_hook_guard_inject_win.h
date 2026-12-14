@@ -11,7 +11,6 @@
 
 #include <windows.h>
 
-#include <wchar.h>
 
 namespace spike_hook_guard {
 
@@ -40,7 +39,11 @@ inline bool IsWow64Process32(HANDLE process) {
 // process. The loader delivers it after kernel32 is initialised and before
 // the image entry point. Only valid for a same-bitness (x64) process.
 inline bool InjectGuard(HANDLE process, HANDLE thread, const wchar_t* dll) {
-  const SIZE_T bytes = (wcslen(dll) + 1) * sizeof(wchar_t);
+  SIZE_T chars = 0;
+  while (dll[chars]) {
+    ++chars;
+  }
+  const SIZE_T bytes = (chars + 1) * sizeof(wchar_t);
   void* remote = ::VirtualAllocEx(process, nullptr, bytes,
                                   MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
   if (!remote) {

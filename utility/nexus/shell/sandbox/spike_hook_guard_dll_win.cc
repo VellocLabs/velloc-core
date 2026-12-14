@@ -25,15 +25,14 @@
 
 #include <winternl.h>
 
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <wchar.h>
-
 #include "custom_browser/utility/nexus/shell/sandbox/spike_hook_guard_inject_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/spike_hook_guard_text_win.h"
 
 namespace {
+
+using spike_hook_guard::CopyBytes;
+using spike_hook_guard::CopyChars;
+using spike_hook_guard::Text;
 
 using NtCreateFileFn = NTSTATUS(NTAPI*)(PHANDLE,
                                         ACCESS_MASK,
@@ -140,45 +139,33 @@ class Reentry {
   ~Reentry() { --t_depth; }
 };
 
-void Log(const wchar_t* format, ...) {
+// Appends "<pid> <exe> <line>" to the log file.
+void Log(const Text& line) {
   if (!g_log_path[0]) {
     return;
   }
   Reentry reentry;
   const DWORD last_error = ::GetLastError();
-  wchar_t line[4096];
-  int used = _snwprintf_s(line, _countof(line), _TRUNCATE, L"%lu %ls ",
-                          ::GetCurrentProcessId(), g_exe_name);
-  if (used < 0) {
-    used = 0;
-  }
-  va_list args;
-  va_start(args, format);
-  int more = _vsnwprintf_s(line + used, _countof(line) - used - 2, _TRUNCATE,
-                           format, args);
-  va_end(args);
-  if (more < 0) {
-    more = static_cast<int>(wcslen(line + used));
-  }
-  used += more;
-  line[used++] = L'\n';
-  char utf8[8192];
-  const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, line, used, utf8,
-                                          sizeof(utf8), nullptr, nullptr);
+  Text full;
+  full.Dec(::GetCurrentProcessId()).Add(L" ").Add(g_exe_name).Add(L" ");
+  full.AddN(line.get(), line.length()).Add(L"\n");
   HANDLE file = ::CreateFileW(
       g_log_path, FILE_APPEND_DATA,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file != INVALID_HANDLE_VALUE) {
-    DWORD written = 0;
-    ::WriteFile(file, utf8, static_cast<DWORD>(bytes), &written, nullptr);
+    full.WriteTo(file);
     ::CloseHandle(file);
   }
   ::SetLastError(last_error);
 }
 
+void Log(const wchar_t* text) {
+  Log(Text().Add(text));
+}
+
 bool StartsWithI(const wchar_t* text, size_t length, const wchar_t* prefix) {
-  const size_t prefix_length = wcslen(prefix);
+  const size_t prefix_length = spike_hook_guard::Length(prefix);
   return length >= prefix_length &&
          ::CompareStringOrdinal(text, static_cast<int>(prefix_length), prefix,
                                 static_cast<int>(prefix_length),
@@ -366,7 +353,7 @@ Target Resolve(HANDLE root,
   if (path[length - 1] != L'\\') {
     path[length++] = L'\\';
   }
-  wmemcpy(path + length, leaf, leaf_chars);
+  CopyChars(path + length, leaf, leaf_chars);
   length += static_cast<DWORD>(leaf_chars);
   path[length] = 0;
   *path_length = length;
@@ -416,30 +403,66 @@ Decision CheckName(const wchar_t* api,
       return Decision::kAllow;
     case Target::kUnresolved:
       if (g_verbose) {
-        Log(L"UNRESOLVED %ls access=0x%08lx disp=%lu name=%.*ls", api, access,
-            disposition, static_cast<int>(chars), name);
+        Log(Text()
+                .Add(L"UNRESOLVED ")
+                .Add(api)
+                .Add(L" access=")
+                .Hex(access)
+                .Add(L" disp=")
+                .Dec(disposition)
+                .Add(L" name=")
+                .AddN(name, chars));
       }
       return Decision::kAllow;
     case Target::kDangling:
-      Log(L"DENY %ls dangling-link access=0x%08lx disp=%lu name=%.*ls", api,
-          access, disposition, static_cast<int>(chars), name);
+      Log(Text()
+              .Add(L"DENY ")
+              .Add(api)
+              .Add(L" dangling-link access=")
+              .Hex(access)
+              .Add(L" disp=")
+              .Dec(disposition)
+              .Add(L" name=")
+              .AddN(name, chars));
       return Decision::kDeny;
     case Target::kResolved:
       break;
   }
   if (InsideRoots(path.get(), length)) {
     if (g_verbose) {
-      Log(L"ALLOW %ls access=0x%08lx disp=%lu path=%ls", api, access,
-          disposition, path.get());
+      Log(Text()
+              .Add(L"ALLOW ")
+              .Add(api)
+              .Add(L" access=")
+              .Hex(access)
+              .Add(L" disp=")
+              .Dec(disposition)
+              .Add(L" path=")
+              .Add(path.get()));
     }
     return Decision::kAllow;
   }
   if (downgradable) {
-    Log(L"DOWNGRADE %ls access=0x%08lx path=%ls", api, access, path.get());
+    Log(Text()
+            .Add(L"DOWNGRADE ")
+            .Add(api)
+            .Add(L" access=")
+            .Hex(access)
+            .Add(L" path=")
+            .Add(path.get()));
     return Decision::kDowngrade;
   }
-  Log(L"DENY %ls access=0x%08lx disp=%lu options=0x%08lx path=%ls", api,
-      access, disposition, options, path.get());
+  Log(Text()
+          .Add(L"DENY ")
+          .Add(api)
+          .Add(L" access=")
+          .Hex(access)
+          .Add(L" disp=")
+          .Dec(disposition)
+          .Add(L" options=")
+          .Hex(options)
+          .Add(L" path=")
+          .Add(path.get()));
   return Decision::kDeny;
 }
 
@@ -484,7 +507,7 @@ bool HandleInside(const wchar_t* api, HANDLE handle) {
   if (length == 0 || InsideRoots(path.get(), length)) {
     return true;
   }
-  Log(L"DENY %ls handle path=%ls", api, path.get());
+  Log(Text().Add(L"DENY ").Add(api).Add(L" handle path=").Add(path.get()));
   return false;
 }
 
@@ -612,15 +635,20 @@ NTSTATUS NTAPI HookNtCreateUserProcess(PHANDLE process,
   Reentry reentry;
   bool refuse = false;
   if (spike_hook_guard::IsWow64Process32(*process)) {
-    Log(L"WOW64-CHILD pid=%lu %ls", ::GetProcessId(*process),
-        g_wow64_deny ? L"refused" : L"unguarded");
+    Log(Text()
+            .Add(L"WOW64-CHILD pid=")
+            .Dec(::GetProcessId(*process))
+            .Add(g_wow64_deny ? L" refused" : L" unguarded"));
     refuse = g_wow64_deny;
   } else if (!spike_hook_guard::InjectGuard(*process, *thread, g_dll_path)) {
-    Log(L"INJECT-FAIL pid=%lu error=%lu", ::GetProcessId(*process),
-        ::GetLastError());
+    Log(Text()
+            .Add(L"INJECT-FAIL pid=")
+            .Dec(::GetProcessId(*process))
+            .Add(L" error=")
+            .Dec(::GetLastError()));
     refuse = true;
   } else if (g_verbose) {
-    Log(L"CHILD pid=%lu", ::GetProcessId(*process));
+    Log(Text().Add(L"CHILD pid=").Dec(::GetProcessId(*process)));
   }
   if (refuse) {
     ::TerminateProcess(*process, ERROR_ACCESS_DENIED);
@@ -638,30 +666,43 @@ NTSTATUS NTAPI HookNtCreateUserProcess(PHANDLE process,
 
 void ReadConfig() {
   wchar_t value[8192];
-  if (::GetEnvironmentVariableW(L"VELLOC_GUARD_LOG", g_log_path,
-                                _countof(g_log_path)) == 0) {
+  constexpr DWORD kValueChars = sizeof(value) / sizeof(value[0]);
+  constexpr DWORD kLogChars = sizeof(g_log_path) / sizeof(g_log_path[0]);
+  if (::GetEnvironmentVariableW(L"VELLOC_GUARD_LOG", g_log_path, kLogChars) ==
+      0) {
     g_log_path[0] = 0;
   }
   g_verbose = ::GetEnvironmentVariableW(L"VELLOC_GUARD_VERBOSE", value,
-                                        _countof(value)) > 0 &&
+                                        kValueChars) > 0 &&
               value[0] == L'1';
   g_wow64_deny = ::GetEnvironmentVariableW(L"VELLOC_GUARD_WOW64", value,
-                                           _countof(value)) > 0 &&
-                 wcscmp(value, L"deny") == 0;
+                                           kValueChars) > 0 &&
+                 spike_hook_guard::Equal(value, L"deny");
   wchar_t exe[MAX_PATH] = {};
-  ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  const wchar_t* base = wcsrchr(exe, L'\\');
-  wcscpy_s(g_exe_name, base ? base + 1 : exe);
+  const DWORD exe_length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  DWORD start = exe_length;
+  while (start > 0 && exe[start - 1] != L'\\') {
+    --start;
+  }
+  CopyChars(g_exe_name, exe + start, exe_length - start);
+  g_exe_name[exe_length - start] = 0;
 
   const DWORD length =
-      ::GetEnvironmentVariableW(L"VELLOC_GUARD_ROOTS", value, _countof(value));
-  if (length == 0 || length >= _countof(value)) {
+      ::GetEnvironmentVariableW(L"VELLOC_GUARD_ROOTS", value, kValueChars);
+  if (length == 0 || length >= kValueChars) {
     return;
   }
-  wchar_t* context = nullptr;
-  for (wchar_t* root = wcstok_s(value, L";", &context);
-       root && g_root_count < kMaxRoots;
-       root = wcstok_s(nullptr, L";", &context)) {
+  DWORD begin = 0;
+  for (DWORD i = 0; i <= length && g_root_count < kMaxRoots; ++i) {
+    if (i < length && value[i] != L';') {
+      continue;
+    }
+    value[i] = 0;
+    const wchar_t* root = value + begin;
+    begin = i + 1;
+    if (!root[0]) {
+      continue;
+    }
     HANDLE file = ::CreateFileW(
         root, FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -684,7 +725,8 @@ void ReadConfig() {
 }
 
 void Install(HMODULE self) {
-  ::GetModuleFileNameW(self, g_dll_path, _countof(g_dll_path));
+  ::GetModuleFileNameW(self, g_dll_path,
+                       sizeof(g_dll_path) / sizeof(g_dll_path[0]));
   ReadConfig();
   HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
   g_query_volume = reinterpret_cast<NtQueryVolumeInformationFileFn>(
@@ -726,7 +768,7 @@ void Install(HMODULE self) {
         reinterpret_cast<BYTE*>(::GetProcAddress(ntdll, entry.name));
     if (!stub || stub[0] != 0x4C || stub[1] != 0x8B || stub[2] != 0xD1 ||
         stub[3] != 0xB8) {
-      Log(L"HOOK-FAIL %ls unexpected stub", entry.label);
+      Log(Text().Add(L"HOOK-FAIL ").Add(entry.label).Add(L" unexpected stub"));
       return;
     }
   }
@@ -734,14 +776,14 @@ void Install(HMODULE self) {
   for (const Entry& entry : entries) {
     BYTE* trampoline = cursor;
     DWORD service = 0;
-    memcpy(&service,
+    CopyBytes(&service,
            reinterpret_cast<BYTE*>(::GetProcAddress(ntdll, entry.name)) + 4,
            sizeof(service));
     const BYTE kHead[] = {0x4C, 0x8B, 0xD1, 0xB8};
     const BYTE kTail[] = {0x0F, 0x05, 0xC3};
-    memcpy(trampoline, kHead, sizeof(kHead));
-    memcpy(trampoline + 4, &service, sizeof(service));
-    memcpy(trampoline + 8, kTail, sizeof(kTail));
+    CopyBytes(trampoline, kHead, sizeof(kHead));
+    CopyBytes(trampoline + 4, &service, sizeof(service));
+    CopyBytes(trampoline + 8, kTail, sizeof(kTail));
     *entry.original = trampoline;
     cursor += 16;
   }
@@ -751,20 +793,20 @@ void Install(HMODULE self) {
         reinterpret_cast<BYTE*>(::GetProcAddress(ntdll, entry.name));
     BYTE patch[12] = {0x48, 0xB8};
     void* detour = entry.detour;
-    memcpy(patch + 2, &detour, sizeof(detour));
+    CopyBytes(patch + 2, &detour, sizeof(detour));
     patch[10] = 0xFF;
     patch[11] = 0xE0;
     if (!::VirtualProtect(stub, sizeof(patch), PAGE_EXECUTE_READWRITE,
                           &old)) {
-      Log(L"HOOK-FAIL %ls protect", entry.label);
+      Log(Text().Add(L"HOOK-FAIL ").Add(entry.label).Add(L" protect"));
       continue;
     }
-    memcpy(stub, patch, sizeof(patch));
+    CopyBytes(stub, patch, sizeof(patch));
     ::VirtualProtect(stub, sizeof(patch), old, &old);
   }
   ::FlushInstructionCache(::GetCurrentProcess(), nullptr, 0);
   if (g_verbose) {
-    Log(L"LOADED roots=%zu", g_root_count);
+    Log(Text().Add(L"LOADED roots=").Dec(g_root_count));
   }
   if (g_root_count == 0) {
     Log(L"NO-ROOTS every write outside is refused");

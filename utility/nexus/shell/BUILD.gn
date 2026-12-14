@@ -443,6 +443,7 @@ if (is_win) {
     sources = [
       "sandbox/spike_hook_guard_dll_win.cc",
       "sandbox/spike_hook_guard_inject_win.h",
+      "sandbox/spike_hook_guard_text_win.h",
     ]
     no_default_deps = true
     configs -= _spike_hook_guard_configs_removed
@@ -455,6 +456,7 @@ if (is_win) {
     sources = [
       "sandbox/spike_hook_guard_inject_win.h",
       "sandbox/spike_hook_guard_launch_win.cc",
+      "sandbox/spike_hook_guard_text_win.h",
     ]
     no_default_deps = true
     configs -= _spike_hook_guard_configs_removed

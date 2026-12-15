@@ -224,8 +224,13 @@ TEST_F(WriteGuardTest, Perf) {
     ChildProcessOutcome outcome = Run(line);
     const std::string output(outcome.stdout_bytes.begin(),
                              outcome.stdout_bytes.end());
-    printf("[WriteGuardPerf] %-18s: %s\n", tag.c_str(),
-           output.substr(0, output.find('\n')).c_str());
+    // The helper prints "op=... result=N\n" then "X us/open (M)".
+    const size_t at = output.find("us/open");
+    const size_t line_start = output.rfind('\n', at) == std::string::npos
+                                  ? 0
+                                  : output.rfind('\n', at) + 1;
+    printf("[WriteGuardPerf] %-22ls: %s\n", tag.c_str(),
+           output.substr(line_start, at + 7 - line_start).c_str());
   };
   many(in, L"write-open/op in-proc");
   many(out, L"refused/op in-proc");

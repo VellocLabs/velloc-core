@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "base/environment.h"
+#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
@@ -516,6 +517,34 @@ TEST_F(NexusShellBridgeAdapterTest, EnvRefusesTooManyNames) {
   payload.Set("names", std::move(names));
   Dispatch("env", std::move(payload));
   EXPECT_EQ(delegate_.last_error_code, "INVALID_ARGS");
+}
+
+// A persistentList row carries a guarded child's facts as `guard`, in the
+// exit event's shape; an unguarded row has none (F-45).
+TEST(PersistentShellRowTest, AGuardedRowCarriesTheGuardFacts) {
+  NexusPersistentShells::Record record;
+  record.id = "persist-1";
+  record.running = false;
+  record.exit_code = 0;
+  EXPECT_FALSE(PersistentShellRowToValue(record).FindDict("guard"));
+
+  record.write_guard.emplace();
+  record.write_guard->applied = false;
+  record.write_guard->reason = "dll-missing";
+  record.write_guard->refused_count = 2;
+  record.write_guard->refused = {
+      base::FilePath(FILE_PATH_LITERAL("C:/out/a.txt"))};
+  const base::DictValue row = PersistentShellRowToValue(record);
+  const base::DictValue* guard = row.FindDict("guard");
+  ASSERT_TRUE(guard);
+  EXPECT_EQ(guard->FindBool("applied"), false);
+  ASSERT_TRUE(guard->FindString("reason"));
+  EXPECT_EQ(*guard->FindString("reason"), "dll-missing");
+  EXPECT_EQ(guard->FindInt("refusedCount"), 2);
+  const base::ListValue* refused = guard->FindList("refused");
+  ASSERT_TRUE(refused);
+  ASSERT_EQ(refused->size(), 1u);
+  EXPECT_EQ((*refused)[0], base::Value("C:/out/a.txt"));
 }
 
 }  // namespace

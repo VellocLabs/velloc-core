@@ -75,6 +75,20 @@ class NexusPersistentShells {
     bool timed_out = false;
     std::optional<double> ended_ms;
     std::optional<double> duration_ms;
+    // The write guard's facts for a guarded child, as its exit reported
+    // them (F-45). Unset for an unguarded child and for an exit that carried
+    // none (a lost service).
+    struct GuardFacts {
+      GuardFacts();
+      GuardFacts(const GuardFacts&);
+      GuardFacts& operator=(const GuardFacts&);
+      ~GuardFacts();
+      bool applied = false;
+      std::string reason;
+      std::vector<base::FilePath> refused;
+      uint32_t refused_count = 0;
+    };
+    std::optional<GuardFacts> write_guard;
 
     // Host timing of the start, monotonic, in ms after the spawn request
     // (`requested_at`): the service's spawn reply, the process launch as the

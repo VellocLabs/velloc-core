@@ -13,6 +13,8 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/values.h"
+#include "custom_browser/browser/nexus/api/shell/nexus_persistent_shells.h"
 #include "custom_browser/browser/nexus/api/shell/shell_api.gen.h"
 #include "custom_browser/browser/nexus/bridge_response_callback.h"
 #include "custom_browser/browser/nexus/mojom/nexus_shell.mojom.h"
@@ -28,6 +30,11 @@ class MessagePortDescriptor;
 namespace nexus {
 
 class NexusBridgeResponseDelegate;
+
+// One `shell.persistentList` row; a guarded child that ended carries
+// `guard`, shaped as on `onStreamExit` (F-45).
+base::DictValue PersistentShellRowToValue(
+    const NexusPersistentShells::Record& record);
 
 // Concrete adapter implementing the generated `ShellApiBase` virtuals — the
 // guest's streaming child-process primitive over StreamSpawn (P-3). A child

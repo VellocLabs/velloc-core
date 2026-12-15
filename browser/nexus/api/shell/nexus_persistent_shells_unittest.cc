@@ -285,6 +285,28 @@ TEST_F(NexusPersistentShellsTest, APreLaunchRejectionLeavesNoRecord) {
   EXPECT_FALSE(keep_alive_log_[1].second);
 }
 
+// A guarded child's facts stay on its record after the exit (F-45).
+TEST_F(NexusPersistentShellsTest, TheExitKeepsTheWriteGuardFacts) {
+  const NexusPersistentShells::StartResult started = Start("guarded.log");
+  ASSERT_TRUE(started.ok);
+  auto exit = mojom::ShellExitInfo::New();
+  exit->code = 1;
+  auto facts = mojom::ShellWriteGuardFacts::New();
+  facts->applied = true;
+  facts->refused = {base::FilePath(FILE_PATH_LITERAL("C:/out/a.txt"))};
+  facts->refused_count = 4;
+  exit->write_guard = std::move(facts);
+  client_->OnExit(std::move(exit));
+  task_environment_.RunUntilIdle();
+
+  const std::vector<NexusPersistentShells::Record> listed = shells_->List();
+  ASSERT_EQ(listed.size(), 1u);
+  ASSERT_TRUE(listed[0].write_guard);
+  EXPECT_TRUE(listed[0].write_guard->applied);
+  EXPECT_EQ(listed[0].write_guard->refused_count, 4u);
+  ASSERT_EQ(listed[0].write_guard->refused.size(), 1u);
+}
+
 TEST_F(NexusPersistentShellsTest, ALostServiceRecordsTheChildAsKilled) {
   const NexusPersistentShells::StartResult started = Start("lost.log");
   ASSERT_TRUE(started.ok);
@@ -294,6 +316,7 @@ TEST_F(NexusPersistentShellsTest, ALostServiceRecordsTheChildAsKilled) {
   ASSERT_EQ(listed.size(), 1u);
   EXPECT_FALSE(listed[0].running);
   EXPECT_TRUE(listed[0].killed);
+  EXPECT_FALSE(listed[0].write_guard.has_value());
 }
 
 TEST_F(NexusPersistentShellsTest, TheRecordTimesEachStageOfTheStart) {

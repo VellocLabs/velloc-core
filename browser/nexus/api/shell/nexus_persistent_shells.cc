@@ -175,6 +175,14 @@ NexusPersistentShells::Record& NexusPersistentShells::Record::operator=(
     const Record&) = default;
 NexusPersistentShells::Record::~Record() = default;
 
+NexusPersistentShells::Record::GuardFacts::GuardFacts() = default;
+NexusPersistentShells::Record::GuardFacts::GuardFacts(const GuardFacts&) =
+    default;
+NexusPersistentShells::Record::GuardFacts&
+NexusPersistentShells::Record::GuardFacts::operator=(const GuardFacts&) =
+    default;
+NexusPersistentShells::Record::GuardFacts::~GuardFacts() = default;
+
 NexusPersistentShells::PendingLog::PendingLog() = default;
 NexusPersistentShells::PendingLog::~PendingLog() = default;
 
@@ -372,6 +380,14 @@ void NexusPersistentShells::OnChildExit(const std::string& id,
     record.timed_out = exit.timed_out;
     record.ended_ms = NowMs();
     record.duration_ms = static_cast<double>(exit.duration_ms);
+    if (exit.write_guard) {
+      Record::GuardFacts facts;
+      facts.applied = exit.write_guard->applied;
+      facts.reason = exit.write_guard->reason;
+      facts.refused = exit.write_guard->refused;
+      facts.refused_count = exit.write_guard->refused_count;
+      record.write_guard = std::move(facts);
+    }
     record.exited_after_ms = MsSince(record.requested_at);
     TraceIfSlow(record, SlowTimingLine(record).has_value());
     keep_alive_.Run(KeepAliveToken(id), false);

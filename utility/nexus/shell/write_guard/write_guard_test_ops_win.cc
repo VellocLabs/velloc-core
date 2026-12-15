@@ -11,8 +11,8 @@
 
 #include <winternl.h>
 
+#include <cstdio>
 #include <cstdlib>
-#include <string>
 
 #include "custom_browser/utility/nexus/shell/write_guard/write_guard_text_win.h"
 
@@ -134,11 +134,13 @@ int RunOp(int argc, wchar_t** argv) {
     // N guarded write-opens of distinct files in the one process; the
     // per-open time is the interception, free of the launch.
     const int n = b[0] ? ::_wtoi(b) : 1000;
-    const std::wstring dir(a);
+    wchar_t path[MAX_PATH];
+    ::swprintf(path, MAX_PATH, L"%s\\m", a);
+    wchar_t* const end = path + ::lstrlenW(path);
     const unsigned long long start = ::GetTickCount64();
     for (int i = 0; i < n; ++i) {
-      const std::wstring path = dir + L"\\m" + std::to_wstring(i) + L".tmp";
-      HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+      ::swprintf(end, MAX_PATH - (end - path), L"%d.tmp", i);
+      HANDLE h = ::CreateFileW(path, GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (h != INVALID_HANDLE_VALUE) {
         ::CloseHandle(h);

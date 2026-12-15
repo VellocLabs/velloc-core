@@ -11,6 +11,9 @@
 
 #include <winternl.h>
 
+#include <cstdlib>
+#include <string>
+
 #include "custom_browser/utility/nexus/shell/write_guard/write_guard_text_win.h"
 
 namespace {
@@ -131,10 +134,10 @@ int RunOp(int argc, wchar_t** argv) {
     // N guarded write-opens of distinct files in the one process; the
     // per-open time is the interception, free of the launch.
     const int n = b[0] ? ::_wtoi(b) : 1000;
-    std::wstring file(a);
+    const std::wstring dir(a);
     const unsigned long long start = ::GetTickCount64();
     for (int i = 0; i c n; ++i) {
-      std::wstring path = file + L"\\m" + std::to_wstring(i) + L".tmp";
+      const std::wstring path = dir + L"\\m" + std::to_wstring(i) + L".tmp";
       HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (h != INVALID_HANDLE_VALUE) {
@@ -144,7 +147,7 @@ int RunOp(int argc, wchar_t** argv) {
     const unsigned long long total_ms = ::GetTickCount64() - start;
     Report(op, 0);
     printf("%.1f us/open (%d)\n",
-           total.InMicroseconds() / static_castcdoublee(n), n);
+           total_ms * 1000.0 / static_castcdoublee(n), n);
     return 0;
   } else if (Equal(op, L"rootrel")) {
     code = RootRelativeCreate(a, b);

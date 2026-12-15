@@ -169,6 +169,25 @@ TEST_F(WriteGuardTest, CreatingANameThatExistsIsNotARefusal) {
   EXPECT_EQ("x", content);
 }
 
+// An open-always for MAXIMUM_ALLOWED on a name that already exists only
+// reads it, so outside the folders it is downgraded to read, not refused;
+// a name that does not exist would be created, so it stays refused (G8).
+TEST_F(WriteGuardTest, MaximumAllowedOpenAlwaysExistingIsDowngraded) {
+  const std::wstring out = outside_.value();
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(0UL, Op(L"openif-max", {out + L"\\existing.txt"}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(0u, outcome.write_guard->refused_count);
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(outside_.Append(L"existing.txt"), &content));
+  EXPECT_EQ("x", content);
+
+  EXPECT_EQ(kDenied, Op(L"openif-max", {out + L"\\created-max.txt"}, &outcome));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"created-max.txt")));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(1u, outcome.write_guard->refused_count);
+}
+
 // A pre-existing hard link inside that names a file outside: writing
 // through it would change the outside file.
 TEST_F(WriteGuardTest, RefusesADataWriteThroughAHardLinkToOutside) {
@@ -208,6 +227,45 @@ TEST_F(WriteGuardTest, AFolderThatDoesNotExistYetCanBeAllowed) {
       outside_.Append(L"later").Append(L"g.txt").value() + L"\"\"");
   EXPECT_TRUE(base::PathExists(later.Append(L"f.txt")));
   EXPECT_FALSE(base::PathExists(outside_.Append(L"later").Append(L"g.txt")));
+}
+
+// A default folder whose parents do not exist yet: the folders on the way
+// may be created (empty), nothing else outside may be written (G18).
+TEST_F(WriteGuardTest, TheFoldersOnTheWayToAnAllowedFolderCanBeCreated) {
+  const base::FilePath top = outside_.Append(L"tool");
+  const base::FilePath allowed = top.Append(L"cache").Append(L"data");
+  const base::FilePath stamps = outside_.Append(L"stamps");
+  allow_.push_back(allowed);
+  allow_.push_back(stamps.Append(L"*.sentinel"));
+  const std::wstring out = outside_.value();
+  // Names compare case-insensitively.
+  EXPECT_EQ(0UL, Op(L"mkdir", {outside_.Append(L"TOOL").value()}));
+  EXPECT_EQ(0UL, Op(L"mkdir", {top.Append(L"cache").value()}));
+  EXPECT_EQ(0UL, Op(L"mkdir", {allowed.value()}));
+  EXPECT_EQ(0UL, Op(L"write", {allowed.Append(L"f.txt").value()}));
+  // The wildcard rule's fixed part is on the way too.
+  EXPECT_EQ(0UL, Op(L"mkdir", {stamps.value()}));
+  EXPECT_EQ(0UL, Op(L"write", {stamps.Append(L"a.sentinel").value()}));
+  // A file on the way, a folder off the way, and a file in a folder made
+  // on the way stay refused.
+  EXPECT_EQ(kDenied, Op(L"write", {top.Append(L"f.txt").value()}));
+  EXPECT_EQ(kDenied, Op(L"mkdir", {top.Append(L"other").value()}));
+  EXPECT_EQ(kDenied, Op(L"write", {stamps.Append(L"b.txt").value()}));
+  EXPECT_EQ(kDenied, Op(L"mkdir", {out + L"\\elsewhere"}));
+  // A rule with an intermediate wildcard: the folders matched on the way
+  // are on the way too.
+  const base::FilePath wild = outside_.Append(L"wild");
+  allow_.push_back(wild.Append(L"*").Append(L"leaf"));
+  EXPECT_EQ(0UL, Op(L"mkdir", {wild.value()}));
+  EXPECT_EQ(0UL, Op(L"mkdir", {wild.Append(L"branch").value()}));
+  EXPECT_EQ(0UL, Op(L"mkdir", {wild.Append(L"branch").Append(L"leaf").value()}));
+  EXPECT_EQ(kDenied, Op(L"mkdir", {wild.Append(L"branch").Append(L"other").value()}));
+  // A folder create on the way that asks for a write right is refused.
+  allow_.push_back(outside_.Append(L"stamps2").Append(L"*.sentinel"));
+  EXPECT_EQ(0xC0000022UL, Op(L"rootrel-folder-wa", {out, L"stamps2"}));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"stamps2")));
+  EXPECT_FALSE(base::PathExists(top.Append(L"f.txt")));
+  EXPECT_FALSE(base::PathExists(top.Append(L"other")));
 }
 
 // Release-build overhead of a guarded run (F-45). Timed, not asserted: this

@@ -69,6 +69,7 @@ constexpr NTSTATUS kStatusNameNotFound = static_cast<NTSTATUS>(0xC0000034L);
 constexpr ULONG kFileOpen = 1;
 constexpr ULONG kFileCreate = 2;
 constexpr ULONG kFileOpenIf = 3;
+constexpr ULONG kOptDirectoryFile = 0x00000001;
 constexpr ULONG kOptSynchronousIoNonAlert = 0x00000020;
 constexpr ULONG kOptDeleteOnClose = 0x00001000;
 constexpr ULONG kOptBackupIntent = 0x00004000;
@@ -310,6 +311,54 @@ bool MatchesRule(const Rule& rule, const wchar_t* path, size_t length) {
   return true;
 }
 
+// True when |path| is a folder on the way to an allowed rule: above its
+// fixed part, that fixed part itself, or a folder matched by the rule's
+// leading wildcard segments (a default folder whose parents do not exist
+// yet).
+bool AboveARule(const wchar_t* path, size_t length) {
+  for (size_t i = 0; i < g_rule_count; ++i) {
+    const Rule& rule = g_rules[i];
+    if (rule.prefix_length > length) {
+      if (rule.prefix[length] == L'\\' &&
+          EqualI(path, length, rule.prefix, length)) {
+        return true;
+      }
+      continue;
+    }
+    if (!EqualI(path, rule.prefix_length, rule.prefix, rule.prefix_length)) {
+      continue;
+    }
+    if (rule.prefix_length == length) {
+      if (rule.segment_count > 0) {
+        return true;
+      }
+      continue;
+    }
+    if (path[rule.prefix_length] != L'\\') {
+      continue;
+    }
+    size_t at = rule.prefix_length;
+    size_t segment = 0;
+    while (segment < rule.segment_count && at < length) {
+      const size_t start = at + 1;
+      size_t end = start;
+      while (end < length && path[end] != L'\\') {
+        ++end;
+      }
+      if (!MatchSegment(rule.segments[segment], rule.segment_lengths[segment],
+                        path + start, end - start)) {
+        break;
+      }
+      at = end;
+      ++segment;
+    }
+    if (at == length && segment > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool InsideRoots(const wchar_t* path, size_t length) {
   for (size_t i = 0; i < g_rule_count; ++i) {
     if (MatchesRule(g_rules[i], path, length)) {
@@ -527,7 +576,9 @@ Decision CheckName(const wchar_t* api,
                    ACCESS_MASK access,
                    ULONG disposition,
                    bool downgradable,
-                   bool create_only = false) {
+                   bool downgrade_if_existing = false,
+                   bool create_only = false,
+                   bool folder_create = false) {
   Reentry reentry;
   PathBuffer path;
   if (!path.get()) {
@@ -599,7 +650,14 @@ Decision CheckName(const wchar_t* api,
     }
     return Decision::kAllow;
   }
-  if (downgradable) {
+  // An empty folder on the way to an allowed folder writes nothing else (G18).
+  if (folder_create && AboveARule(path.get(), length)) {
+    if (g_verbose) {
+      Log(Text().Add(L"ALLOW-PARENT ").Add(api).Add(L" path=").Add(path.get()));
+    }
+    return Decision::kAllow;
+  }
+  if (downgradable || (downgrade_if_existing && existing)) {
     Log(Text()
             .Add(L"DOWNGRADE ")
             .Add(api)
@@ -639,20 +697,30 @@ Decision CheckOpen(const wchar_t* api,
   }
   // An open for MAXIMUM_ALLOWED with no other write right is usually a
   // reader: outside the roots it is narrowed to read instead of refused.
+  // An open-always is narrowed only when the name already exists, since a
+  // new name would be created by the narrowed open too.
   const bool downgradable =
       (access & kWriteAccess) == MAXIMUM_ALLOWED &&
       disposition == kFileOpen && (options & kOptDeleteOnClose) == 0;
+  const bool downgrade_if_existing =
+      (access & kWriteAccess) == MAXIMUM_ALLOWED &&
+      disposition == kFileOpenIf && (options & kOptDeleteOnClose) == 0;
   // CreateDirectory, or an open-always for reading: nothing is written when
   // the name already exists (mkdir -p walks every existing ancestor).
   const bool create_only =
       (access & kWriteAccess) == 0 &&
       (disposition == kFileCreate || disposition == kFileOpenIf) &&
       (options & kOptDeleteOnClose) == 0;
+  const bool folder_create =
+      (access & kWriteAccess) == 0 && (options & kOptDirectoryFile) != 0 &&
+      (disposition == kFileCreate || disposition == kFileOpenIf) &&
+      (options & kOptDeleteOnClose) == 0;
   const UNICODE_STRING* name = object->ObjectName;
   return CheckName(api, object->RootDirectory, name->Buffer,
                    name->Length / sizeof(wchar_t), object->Attributes, options,
                    /*name_only=*/(options & kOptOpenReparsePoint) != 0,
-                   access, disposition, downgradable, create_only);
+                   access, disposition, downgradable, downgrade_if_existing,
+                   create_only, folder_create);
 }
 
 // Checks an already open handle: its final path must be inside the roots.
@@ -690,6 +758,9 @@ NTSTATUS NTAPI HookNtCreateFile(PHANDLE handle,
       return kStatusAccessDenied;
     case Decision::kDowngrade:
       access = (access & ~MAXIMUM_ALLOWED) | GENERIC_READ;
+      // The name existed at the check; open only an existing name so a
+      // vanished one fails instead of being created.
+      disposition = kFileOpen;
       break;
     case Decision::kAllow:
       break;

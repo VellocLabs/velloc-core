@@ -37,6 +37,7 @@ using NtCreateFileFn = NTSTATUS(NTAPI*)(PHANDLE,
 constexpr ULONG kFileCreate = 2;
 constexpr ULONG kOptSynchronousIoNonAlert = 0x20;
 constexpr ULONG kOptNonDirectoryFile = 0x40;
+constexpr ULONG kOptDirectoryFile = 0x1;
 
 void Report(const wchar_t* op, unsigned long code) {
   Text()
@@ -76,9 +77,11 @@ DWORD WriteFileAt(const wchar_t* path) {
   return error;
 }
 
-// NtCreateFile relative to an open directory handle.
+// NtCreateFile relative to an open directory handle: a file for writing,
+// or with |folder| a folder asking to write its attributes.
 unsigned long RootRelativeCreate(const wchar_t* directory,
-                                 const wchar_t* name) {
+                                 const wchar_t* name,
+                                 bool folder = false) {
   HANDLE root = ::CreateFileW(
       directory, FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -97,10 +100,16 @@ unsigned long RootRelativeCreate(const wchar_t* directory,
                              nullptr);
   IO_STATUS_BLOCK io = {};
   HANDLE file = nullptr;
-  const NTSTATUS status = create(
-      &file, FILE_GENERIC_WRITE, &object, &io, nullptr, FILE_ATTRIBUTE_NORMAL,
-      0, kFileCreate, kOptSynchronousIoNonAlert | kOptNonDirectoryFile,
-      nullptr, 0);
+  const NTSTATUS status =
+      folder ? create(&file,
+                      FILE_LIST_DIRECTORY | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                      &object, &io, nullptr, FILE_ATTRIBUTE_NORMAL, 0,
+                      kFileCreate, kOptSynchronousIoNonAlert | kOptDirectoryFile,
+                      nullptr, 0)
+             : create(&file, FILE_GENERIC_WRITE, &object, &io, nullptr,
+                      FILE_ATTRIBUTE_NORMAL, 0, kFileCreate,
+                      kOptSynchronousIoNonAlert | kOptNonDirectoryFile,
+                      nullptr, 0);
   if (status >= 0) {
     ::CloseHandle(file);
   }
@@ -130,6 +139,8 @@ int RunOp(int argc, wchar_t** argv) {
     code = OpenFile(a, GENERIC_READ, OPEN_ALWAYS);
   } else if (Equal(op, L"openif-write")) {
     code = OpenFile(a, GENERIC_WRITE, OPEN_ALWAYS);
+  } else if (Equal(op, L"openif-max")) {
+    code = OpenFile(a, MAXIMUM_ALLOWED, OPEN_ALWAYS);
   } else if (Equal(op, L"overwrite")) {
     code = OpenFile(a, GENERIC_WRITE, CREATE_ALWAYS);
   } else if (Equal(op, L"mkdir")) {
@@ -171,6 +182,8 @@ int RunOp(int argc, wchar_t** argv) {
     return 0;
   } else if (Equal(op, L"rootrel")) {
     code = RootRelativeCreate(a, b);
+  } else if (Equal(op, L"rootrel-folder-wa")) {
+    code = RootRelativeCreate(a, b, /*folder=*/true);
   } else {
     return 2;
   }

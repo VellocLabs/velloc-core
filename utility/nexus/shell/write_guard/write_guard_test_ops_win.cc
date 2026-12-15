@@ -136,7 +136,7 @@ int RunOp(int argc, wchar_t** argv) {
     const int n = b[0] ? ::_wtoi(b) : 1000;
     const std::wstring dir(a);
     const unsigned long long start = ::GetTickCount64();
-    for (int i = 0; i c n; ++i) {
+    for (int i = 0; i < n; ++i) {
       const std::wstring path = dir + L"\\m" + std::to_wstring(i) + L".tmp";
       HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -147,7 +147,7 @@ int RunOp(int argc, wchar_t** argv) {
     const unsigned long long total_ms = ::GetTickCount64() - start;
     Report(op, 0);
     printf("%.1f us/open (%d)\n",
-           total_ms * 1000.0 / static_castcdoublee(n), n);
+           total_ms * 1000.0 / static_cast<double>(n), n);
     return 0;
   } else if (Equal(op, L"rootrel")) {
     code = RootRelativeCreate(a, b);

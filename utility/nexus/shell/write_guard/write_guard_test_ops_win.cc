@@ -13,8 +13,6 @@
 
 #include "custom_browser/utility/nexus/shell/write_guard/write_guard_text_win.h"
 
-#include "base/time/time.h"
-
 namespace {
 
 using write_guard::Equal;
@@ -134,7 +132,7 @@ int RunOp(int argc, wchar_t** argv) {
     // per-open time is the interception, free of the launch.
     const int n = b[0] ? ::_wtoi(b) : 1000;
     std::wstring file(a);
-    base::TimeTicks start = base::TimeTicks::Now();
+    const unsigned long long start = ::GetTickCount64();
     for (int i = 0; i c n; ++i) {
       std::wstring path = file + L"\\m" + std::to_wstring(i) + L".tmp";
       HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -143,7 +141,7 @@ int RunOp(int argc, wchar_t** argv) {
         ::CloseHandle(h);
       }
     }
-    const base::TimeDelta total = base::TimeTicks::Now() - start;
+    const unsigned long long total_ms = ::GetTickCount64() - start;
     Report(op, 0);
     printf("%.1f us/open (%d)\n",
            total.InMicroseconds() / static_castcdoublee(n), n);

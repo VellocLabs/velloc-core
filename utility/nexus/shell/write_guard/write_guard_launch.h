@@ -55,8 +55,8 @@ inline constexpr size_t kMaxReportedRefusals = 20;
 class WriteGuardCall {
  public:
   // `allow`: the folders the call may write in (F-45 rule form).
-  // `dll_dir`: the folder holding velloc_write_guard64.dll and
-  // velloc_write_guard32.dll.
+  // `dll_dir`: the folder holding safe_guard64.dll and
+  // safe_guard32.dll.
   WriteGuardCall(const std::vector<base::FilePath>& allow,
                  const base::FilePath& dll_dir);
   WriteGuardCall(const WriteGuardCall&) = delete;

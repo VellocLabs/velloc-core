@@ -26,7 +26,7 @@ namespace nexus {
 
 namespace {
 
-constexpr wchar_t kDllName[] = L"velloc_write_guard64.dll";
+constexpr wchar_t kDllName[] = L"safe_guard64.dll";
 constexpr size_t kMaxLogBytes = 16 * 1024 * 1024;
 
 base::FilePath& DllDirOverride() {

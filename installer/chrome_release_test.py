@@ -119,7 +119,7 @@ class ChromeReleaseTest(unittest.TestCase):
   def test_ships_the_write_guard_dll_pair(self):
     # The 64-bit DLL enters a 32-bit child through its twin, which must sit
     # beside it; the vendored Detours licence ships with them.
-    for name in ('velloc_write_guard64.dll', 'velloc_write_guard32.dll',
+    for name in ('safe_guard64.dll', 'safe_guard32.dll',
                  'detours-LICENSE-MIT'):
       self.assertIn(name.lower(), self.options, name)
 

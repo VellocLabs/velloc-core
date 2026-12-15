@@ -48,8 +48,8 @@ class WriteGuardTest : public testing::Test {
     ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_dir));
     ops_ = exe_dir.Append(L"write_guard_test_ops.exe");
     ASSERT_TRUE(base::PathExists(ops_));
-    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"velloc_write_guard64.dll")));
-    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"velloc_write_guard32.dll")));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"safe_guard64.dll")));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"safe_guard32.dll")));
     WriteGuardCall::SetDllDirForTesting(exe_dir);
     allow_ = {project_};
   }

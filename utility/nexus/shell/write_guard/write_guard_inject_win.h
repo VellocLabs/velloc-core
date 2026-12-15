@@ -9,8 +9,8 @@
 // Same bitness: Detours adds the DLL to the child's import table, so it
 // loads before the child's own code, and the configuration is copied in as a
 // Detours payload. Other bitness: rundll32 of the child's bitness runs the
-// twin DLL's GuardHelper export (velloc_write_guard32.dll and
-// velloc_write_guard64.dll sit side by side), which reads the configuration
+// twin DLL's GuardHelper export (safe_guard32.dll and
+// safe_guard64.dll sit side by side), which reads the configuration
 // file and does the same from the child's side.
 
 #ifndef CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_WRITE_GUARD_WRITE_GUARD_INJECT_WIN_H_

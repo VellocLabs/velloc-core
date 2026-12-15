@@ -135,6 +135,40 @@ TEST_F(WriteGuardTest, RefusesWritesOutsideAndReportsThem) {
       outside_.Append(L"new.txt").value()));
 }
 
+// Creating a name that already exists writes nothing: a failed
+// CreateDirectory or an open-always for reading is not a refusal (G8a).
+TEST_F(WriteGuardTest, CreatingANameThatExistsIsNotARefusal) {
+  const std::wstring out = outside_.value();
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(static_cast<unsigned long>(ERROR_ALREADY_EXISTS),
+            Op(L"mkdir", {out}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(0u, outcome.write_guard->refused_count);
+  EXPECT_EQ(0UL, Op(L"openif", {out + L"\\existing.txt"}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(0u, outcome.write_guard->refused_count);
+
+  EXPECT_EQ(kDenied, Op(L"openif", {out + L"\\created.txt"}, &outcome));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"created.txt")));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(1u, outcome.write_guard->refused_count);
+  EXPECT_EQ(kDenied, Op(L"mkdir", {out + L"\\new dir"}));
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"new dir")));
+  // Replacing an existing file writes, whatever access it asks for.
+  EXPECT_EQ(kDenied, Op(L"overwrite", {out + L"\\existing.txt"}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(1u, outcome.write_guard->refused_count);
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(outside_.Append(L"existing.txt"), &content));
+  EXPECT_EQ("x", content);
+  // Open-always with write access writes to an existing file.
+  EXPECT_EQ(kDenied, Op(L"openif-write", {out + L"\\existing.txt"}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_EQ(1u, outcome.write_guard->refused_count);
+  ASSERT_TRUE(base::ReadFileToString(outside_.Append(L"existing.txt"), &content));
+  EXPECT_EQ("x", content);
+}
+
 // A pre-existing hard link inside that names a file outside: writing
 // through it would change the outside file.
 TEST_F(WriteGuardTest, RefusesADataWriteThroughAHardLinkToOutside) {

@@ -67,6 +67,8 @@ constexpr NTSTATUS kStatusNoSuchFile = static_cast<NTSTATUS>(0xC000000FL);
 constexpr NTSTATUS kStatusNameNotFound = static_cast<NTSTATUS>(0xC0000034L);
 
 constexpr ULONG kFileOpen = 1;
+constexpr ULONG kFileCreate = 2;
+constexpr ULONG kFileOpenIf = 3;
 constexpr ULONG kOptSynchronousIoNonAlert = 0x00000020;
 constexpr ULONG kOptDeleteOnClose = 0x00001000;
 constexpr ULONG kOptBackupIntent = 0x00004000;
@@ -513,7 +515,8 @@ bool AllLinksInside(HANDLE handle, const wchar_t* path, size_t length) {
 }
 
 // Decides a write-intent name. |api| and the access/disposition are only
-// logged.
+// logged. |create_only|: the open writes only by creating the name, so an
+// existing name makes it a plain open or a failed create, and it is allowed.
 Decision CheckName(const wchar_t* api,
                    HANDLE root,
                    const wchar_t* name,
@@ -523,7 +526,8 @@ Decision CheckName(const wchar_t* api,
                    bool name_only,
                    ACCESS_MASK access,
                    ULONG disposition,
-                   bool downgradable) {
+                   bool downgradable,
+                   bool create_only = false) {
   Reentry reentry;
   PathBuffer path;
   if (!path.get()) {
@@ -569,6 +573,9 @@ Decision CheckName(const wchar_t* api,
       return Decision::kDeny;
     case Target::kResolved:
       break;
+  }
+  if (create_only && existing) {
+    return Decision::kAllow;
   }
   if (InsideRoots(path.get(), length)) {
     // A data write through a name inside reaches every other name of the
@@ -635,11 +642,17 @@ Decision CheckOpen(const wchar_t* api,
   const bool downgradable =
       (access & kWriteAccess) == MAXIMUM_ALLOWED &&
       disposition == kFileOpen && (options & kOptDeleteOnClose) == 0;
+  // CreateDirectory, or an open-always for reading: nothing is written when
+  // the name already exists (mkdir -p walks every existing ancestor).
+  const bool create_only =
+      (access & kWriteAccess) == 0 &&
+      (disposition == kFileCreate || disposition == kFileOpenIf) &&
+      (options & kOptDeleteOnClose) == 0;
   const UNICODE_STRING* name = object->ObjectName;
   return CheckName(api, object->RootDirectory, name->Buffer,
                    name->Length / sizeof(wchar_t), object->Attributes, options,
                    /*name_only=*/(options & kOptOpenReparsePoint) != 0,
-                   access, disposition, downgradable);
+                   access, disposition, downgradable, create_only);
 }
 
 // Checks an already open handle: its final path must be inside the roots.

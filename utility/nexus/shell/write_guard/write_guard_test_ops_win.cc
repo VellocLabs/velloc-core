@@ -48,6 +48,18 @@ void Report(const wchar_t* op, unsigned long code) {
       .WriteTo(::GetStdHandle(STD_OUTPUT_HANDLE));
 }
 
+unsigned long OpenFile(const wchar_t* path,
+                       DWORD access,
+                       DWORD disposition) {
+  HANDLE file = ::CreateFileW(path, access, FILE_SHARE_READ, nullptr,
+                              disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return ::GetLastError();
+  }
+  ::CloseHandle(file);
+  return 0;
+}
+
 DWORD WriteFileAt(const wchar_t* path) {
   HANDLE file = ::CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -114,6 +126,12 @@ int RunOp(int argc, wchar_t** argv) {
     if (file != INVALID_HANDLE_VALUE) {
       ::CloseHandle(file);
     }
+  } else if (Equal(op, L"openif")) {
+    code = OpenFile(a, GENERIC_READ, OPEN_ALWAYS);
+  } else if (Equal(op, L"openif-write")) {
+    code = OpenFile(a, GENERIC_WRITE, OPEN_ALWAYS);
+  } else if (Equal(op, L"overwrite")) {
+    code = OpenFile(a, GENERIC_WRITE, CREATE_ALWAYS);
   } else if (Equal(op, L"mkdir")) {
     code = ::CreateDirectoryW(a, nullptr) ? 0 : ::GetLastError();
   } else if (Equal(op, L"delete")) {

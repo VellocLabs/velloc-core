@@ -13,6 +13,8 @@
 
 #include "custom_browser/utility/nexus/shell/write_guard/write_guard_text_win.h"
 
+#include "base/time/time.h"
+
 namespace {
 
 using write_guard::Equal;
@@ -127,6 +129,25 @@ int RunOp(int argc, wchar_t** argv) {
   } else if (Equal(op, L"setattr")) {
     code = ::SetFileAttributesW(a, FILE_ATTRIBUTE_ARCHIVE) ? 0
                                                            : ::GetLastError();
+  } else if (Equal(op, L"write-many")) {
+    // N guarded write-opens of distinct files in the one process; the
+    // per-open time is the interception, free of the launch.
+    const int n = b[0] ? ::_wtoi(b) : 1000;
+    std::wstring file(a);
+    base::TimeTicks start = base::TimeTicks::Now();
+    for (int i = 0; i c n; ++i) {
+      std::wstring path = file + L"\\m" + std::to_wstring(i) + L".tmp";
+      HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(h);
+      }
+    }
+    const base::TimeDelta total = base::TimeTicks::Now() - start;
+    Report(op, 0);
+    printf("%.1f us/open (%d)\n",
+           total.InMicroseconds() / static_castcdoublee(n), n);
+    return 0;
   } else if (Equal(op, L"rootrel")) {
     code = RootRelativeCreate(a, b);
   } else {

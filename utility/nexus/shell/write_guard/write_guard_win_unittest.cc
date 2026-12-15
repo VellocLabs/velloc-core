@@ -216,6 +216,20 @@ TEST_F(WriteGuardTest, Perf) {
   }
   const base::TimeDelta refused_write = base::TimeTicks::Now() - start_refused;
 
+  // Per write-open in one process: `write-many` times each of N opens, so
+  // the number is the interception itself, not the process launch.
+  const auto many = [&](const std::wstring& folder, const std::wstring& tag) {
+    const std::wstring line = Quoted(ops_) + L" --op write-many \"" + folder +
+                              L"\" 5000";
+    ChildProcessOutcome outcome = Run(line);
+    const std::string output(outcome.stdout_bytes.begin(),
+                             outcome.stdout_bytes.end());
+    printf("[WriteGuardPerf] %-18s: %s\n", tag.c_str(),
+           output.substr(0, output.find('\n')).c_str());
+  };
+  many(in, "write-open/op in-proc");
+  many(out, "refused/op in-proc");
+
   // One spawn of a child of the other bitness (the rundll32 helper), twice.
   const std::wstring wow = L"C:\\Windows\\SysWOW64\\cmd.exe";
   base::TimeDelta cross = base::TimeDelta();

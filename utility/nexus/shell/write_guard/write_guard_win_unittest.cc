@@ -18,6 +18,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "base/test/task_environment.h"
 #include "custom_browser/utility/nexus/shell/child_process_runner.h"
 #include "custom_browser/utility/nexus/shell/write_guard/write_guard_launch.h"
@@ -173,6 +174,70 @@ TEST_F(WriteGuardTest, AFolderThatDoesNotExistYetCanBeAllowed) {
       outside_.Append(L"later").Append(L"g.txt").value() + L"\"\"");
   EXPECT_TRUE(base::PathExists(later.Append(L"f.txt")));
   EXPECT_FALSE(base::PathExists(outside_.Append(L"later").Append(L"g.txt")));
+}
+
+// Release-build overhead of a guarded run (F-45). Timed, not asserted: this
+// is a measurement, printed for the run log, so it never fails a build.
+TEST_F(WriteGuardTest, Perf) {
+  const std::wstring in = project_.value();
+  const std::wstring out = outside_.value();
+
+  // Per guarded write-open on an allowed path: the hook, rule check and
+  // process spawn, averaged over many tiny ops.
+  const int writes = 200;
+  const base::TimeTicks start_writes = base::TimeTicks::Now();
+  for (int i = 0; i < writes; ++i) {
+    const std::wstring line = Quoted(ops_) + L" --op write \"" + in +
+                              L"\\w" + base::NumberToWString(i) + L".txt\"";
+    ChildProcessOutcome outcome = Run(line);
+    ASSERT_TRUE(outcome.write_guard);
+  }
+  const base::TimeDelta guarded_write = base::TimeTicks::Now() - start_writes;
+
+  // The same ops with no guard: the launch and file cost alone.
+  allow_.clear();
+  const base::TimeTicks start_plain = base::TimeTicks::Now();
+  for (int i = 0; i < writes; ++i) {
+    const std::wstring line = Quoted(ops_) + L" --op write \"" + in +
+                              L"\\p" + base::NumberToWString(i) + L".txt\"";
+    ChildProcessOutcome outcome = Run(line);
+    (void)outcome;
+  }
+  const base::TimeDelta plain_write = base::TimeTicks::Now() - start_plain;
+
+  // A write the guard must refuse: interception and the access-denied path.
+  allow_ = {project_};
+  const int refused = 200;
+  const base::TimeTicks start_refused = base::TimeTicks::Now();
+  for (int i = 0; i < refused; ++i) {
+    const std::wstring line = Quoted(ops_) + L" --op write \"" + out +
+                              L"\\r" + base::NumberToWString(i) + L".txt\"";
+    Run(line);
+  }
+  const base::TimeDelta refused_write = base::TimeTicks::Now() - start_refused;
+
+  // One spawn of a child of the other bitness (the rundll32 helper), twice.
+  const std::wstring wow = L"C:\\Windows\\SysWOW64\\cmd.exe";
+  base::TimeDelta cross = base::TimeDelta();
+  if (base::PathExists(base::FilePath(wow))) {
+    const base::TimeTicks start_cross = base::TimeTicks::Now();
+    Run(wow + L" /d /c \"echo x> \"" + in + L"\\cross.txt\"\"");
+    cross = base::TimeTicks::Now() - start_cross;
+  }
+
+  const auto us = [](base::TimeDelta d, int n) {
+    return d.InMicroseconds() / static_cast<double>(n);
+  };
+  printf("[WriteGuardPerf] guarded write-open  : %8.1f us/op (%d)\n",
+         us(guarded_write, writes), writes);
+  printf("[WriteGuardPerf] plain write-open    : %8.1f us/op (%d)\n",
+         us(plain_write, writes), writes);
+  printf("[WriteGuardPerf] refused write       : %8.1f us/op (%d)\n",
+         us(refused_write, refused), refused);
+  if (cross != base::TimeDelta()) {
+    printf("[WriteGuardPerf] cross-bitness spawn : %8.1f ms\n",
+           cross.InMillisecondsF());
+  }
 }
 
 TEST_F(WriteGuardTest, ReachesChildrenOfBothBitnesses) {

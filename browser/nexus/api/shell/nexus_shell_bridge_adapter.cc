@@ -71,6 +71,41 @@ std::string EnsureUtf8(std::string text) {
 
 }  // namespace
 
+base::DictValue PersistentShellRowToValue(
+    const NexusPersistentShells::Record& record) {
+  Dict row;
+  row.Set("id", record.id);
+  row.Set("command", EnsureUtf8(record.command));
+  row.Set("logPath", record.log_path);
+  row.Set("startedMs", record.started_ms);
+  row.Set("running", record.running);
+  if (record.exit_code.has_value()) {
+    row.Set("exitCode", *record.exit_code);
+  }
+  if (record.signal.has_value()) {
+    row.Set("signal", *record.signal);
+  }
+  if (!record.running) {
+    row.Set("killed", record.killed);
+    row.Set("timedOut", record.timed_out);
+  }
+  if (record.ended_ms.has_value()) {
+    row.Set("endedMs", *record.ended_ms);
+  }
+  if (record.duration_ms.has_value()) {
+    row.Set("durationMs", *record.duration_ms);
+  }
+  if (record.write_guard.has_value()) {
+    mojom::ShellWriteGuardFacts facts;
+    facts.applied = record.write_guard->applied;
+    facts.reason = record.write_guard->reason;
+    facts.refused = record.write_guard->refused;
+    facts.refused_count = record.write_guard->refused_count;
+    row.Set("guard", WriteGuardFactsToValue(facts));
+  }
+  return row;
+}
+
 NexusShellBridgeAdapter::NexusShellBridgeAdapter(
     NexusBridgeResponseDelegate* delegate,
     Profile* profile)
@@ -519,29 +554,7 @@ void NexusShellBridgeAdapter::HandlePersistentListOnUI(
   base::ListValue shells;
   for (const NexusPersistentShells::Record& record :
        GetPersistentShells(profile_).List()) {
-    Dict row;
-    row.Set("id", record.id);
-    row.Set("command", EnsureUtf8(record.command));
-    row.Set("logPath", record.log_path);
-    row.Set("startedMs", record.started_ms);
-    row.Set("running", record.running);
-    if (record.exit_code.has_value()) {
-      row.Set("exitCode", *record.exit_code);
-    }
-    if (record.signal.has_value()) {
-      row.Set("signal", *record.signal);
-    }
-    if (!record.running) {
-      row.Set("killed", record.killed);
-      row.Set("timedOut", record.timed_out);
-    }
-    if (record.ended_ms.has_value()) {
-      row.Set("endedMs", *record.ended_ms);
-    }
-    if (record.duration_ms.has_value()) {
-      row.Set("durationMs", *record.duration_ms);
-    }
-    shells.Append(std::move(row));
+    shells.Append(PersistentShellRowToValue(record));
   }
   Dict dict;
   dict.Set("shells", std::move(shells));

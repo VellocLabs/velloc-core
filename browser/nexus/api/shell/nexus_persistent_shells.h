@@ -57,6 +57,20 @@ class NexusPersistentShells {
       base::RepeatingCallback<void(const std::string& token, bool retain)>;
 
   struct Record {
+    // The write guard's facts for a child spawned with `guard` (F-45 G5),
+    // as its exit reported them.
+    struct WriteGuard {
+      WriteGuard();
+      WriteGuard(const WriteGuard&);
+      WriteGuard& operator=(const WriteGuard&);
+      ~WriteGuard();
+
+      bool applied = false;
+      std::string reason;
+      std::vector<base::FilePath> refused;
+      uint32_t refused_count = 0;
+    };
+
     Record();
     Record(const Record&);
     Record& operator=(const Record&);
@@ -75,6 +89,8 @@ class NexusPersistentShells {
     bool timed_out = false;
     std::optional<double> ended_ms;
     std::optional<double> duration_ms;
+    // Set with the exit of a guarded child.
+    std::optional<WriteGuard> write_guard;
 
     // Host timing of the start, monotonic, in ms after the spawn request
     // (`requested_at`): the service's spawn reply, the process launch as the

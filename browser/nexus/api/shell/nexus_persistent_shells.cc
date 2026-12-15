@@ -169,6 +169,14 @@ class NexusPersistentShells::Child : public mojom::NexusStreamingProcessClient {
   mojo::Receiver<mojom::NexusStreamingProcessClient> client_receiver_{this};
 };
 
+NexusPersistentShells::Record::WriteGuard::WriteGuard() = default;
+NexusPersistentShells::Record::WriteGuard::WriteGuard(const WriteGuard&) =
+    default;
+NexusPersistentShells::Record::WriteGuard&
+NexusPersistentShells::Record::WriteGuard::operator=(const WriteGuard&) =
+    default;
+NexusPersistentShells::Record::WriteGuard::~WriteGuard() = default;
+
 NexusPersistentShells::Record::Record() = default;
 NexusPersistentShells::Record::Record(const Record&) = default;
 NexusPersistentShells::Record& NexusPersistentShells::Record::operator=(
@@ -372,6 +380,14 @@ void NexusPersistentShells::OnChildExit(const std::string& id,
     record.timed_out = exit.timed_out;
     record.ended_ms = NowMs();
     record.duration_ms = static_cast<double>(exit.duration_ms);
+    if (exit.write_guard) {
+      Record::WriteGuard guard;
+      guard.applied = exit.write_guard->applied;
+      guard.reason = exit.write_guard->reason;
+      guard.refused = exit.write_guard->refused;
+      guard.refused_count = exit.write_guard->refused_count;
+      record.write_guard = std::move(guard);
+    }
     record.exited_after_ms = MsSince(record.requested_at);
     TraceIfSlow(record, SlowTimingLine(record).has_value());
     keep_alive_.Run(KeepAliveToken(id), false);

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -185,9 +186,38 @@ TEST_F(NexusPersistentShellsTest, OutputGoesToTheLogAndTheExitIsRecorded) {
   EXPECT_FALSE(listed[0].killed);
   EXPECT_EQ(listed[0].duration_ms, 42);
   EXPECT_TRUE(listed[0].ended_ms.has_value());
+  EXPECT_FALSE(listed[0].write_guard.has_value());
   ASSERT_EQ(keep_alive_log_.size(), 2u);
   EXPECT_EQ(keep_alive_log_[1],
             std::make_pair("persist:" + started.id, false));
+}
+
+// A guarded child's exit keeps the guard's facts on its record (F-45 G5).
+TEST_F(NexusPersistentShellsTest, AGuardedExitKeepsTheGuardFacts) {
+  const NexusPersistentShells::StartResult started = Start("guarded.log");
+  ASSERT_TRUE(started.ok) << started.error_message;
+
+  auto exit = mojom::ShellExitInfo::New();
+  exit->code = 1;
+  exit->write_guard = mojom::ShellWriteGuardFacts::New();
+  exit->write_guard->applied = true;
+  exit->write_guard->reason = "child-inject-failed";
+  exit->write_guard->refused = {
+      base::FilePath(FILE_PATH_LITERAL("C:\\Users\\me\\.npmrc"))};
+  exit->write_guard->refused_count = 3;
+  client_->OnExit(std::move(exit));
+  task_environment_.RunUntilIdle();
+
+  const std::vector<NexusPersistentShells::Record> listed = shells_->List();
+  ASSERT_EQ(listed.size(), 1u);
+  EXPECT_FALSE(listed[0].running);
+  ASSERT_TRUE(listed[0].write_guard.has_value());
+  EXPECT_TRUE(listed[0].write_guard->applied);
+  EXPECT_EQ(listed[0].write_guard->reason, "child-inject-failed");
+  ASSERT_EQ(listed[0].write_guard->refused.size(), 1u);
+  EXPECT_EQ(listed[0].write_guard->refused[0],
+            base::FilePath(FILE_PATH_LITERAL("C:\\Users\\me\\.npmrc")));
+  EXPECT_EQ(listed[0].write_guard->refused_count, 3u);
 }
 
 // A chatty child: chunks that arrive while an append is in flight go as one

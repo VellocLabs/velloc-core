@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "base/environment.h"
+#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
@@ -27,7 +28,6 @@
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
 
-#include "base/files/file_path.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/process/process.h"
 #include "base/process/process_iterator.h"
@@ -483,6 +483,36 @@ TEST_F(NexusShellBridgeAdapterTest, AGuardedStreamExitCarriesTheGuard) {
 }
 
 #endif  // BUILDFLAG(IS_WIN)
+
+// A `shell.persistentList` row carries `guard` only for a guarded child
+// that ended (F-45 G5).
+TEST(PersistentShellRowTest, AGuardedRowCarriesTheGuard) {
+  NexusPersistentShells::Record record;
+  record.id = "persist-1";
+  record.command = "bash -c npm install";
+  record.log_path = "C:/logs/b1.output";
+  record.running = false;
+  record.exit_code = 0;
+  NexusPersistentShells::Record::WriteGuard guard;
+  guard.applied = true;
+  guard.refused = {base::FilePath(FILE_PATH_LITERAL("D:\\shared\\lock"))};
+  guard.refused_count = 2;
+  record.write_guard = guard;
+
+  const base::DictValue row = PersistentShellRowToValue(record);
+  EXPECT_EQ(*row.FindString("id"), "persist-1");
+  EXPECT_EQ(row.FindInt("exitCode"), 0);
+  const base::DictValue* facts = row.FindDict("guard");
+  ASSERT_TRUE(facts);
+  EXPECT_EQ(facts->FindBool("applied"), true);
+  EXPECT_EQ(*facts->FindString("reason"), "");
+  ASSERT_EQ(facts->FindList("refused")->size(), 1u);
+  EXPECT_EQ((*facts->FindList("refused"))[0].GetString(), "D:\\shared\\lock");
+  EXPECT_EQ(facts->FindInt("refusedCount"), 2);
+
+  record.write_guard.reset();
+  EXPECT_FALSE(PersistentShellRowToValue(record).contains("guard"));
+}
 
 TEST_F(NexusShellBridgeAdapterTest, EnvReadsSetAndUnsetVariables) {
   std::unique_ptr<base::Environment> env = base::Environment::Create();

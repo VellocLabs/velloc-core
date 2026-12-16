@@ -396,6 +396,21 @@ source_set("confinement_bridge") {
   ]
 }
 
+# Linked into every test binary that runs a real shell service: points the
+# sandbox state directory at a temporary one for the run (F-44).
+source_set("sandbox_test_state_dir") {
+  testonly = true
+  sources = [
+    "sandbox/test_state_dir_environment.cc",
+    "sandbox/test_state_dir_environment.h",
+  ]
+  public_deps = [ ":sandbox_grant" ]
+  deps = [
+    "//base",
+    "//testing/gtest",
+  ]
+}
+
 source_set("unit_tests") {
   testonly = true
 
@@ -435,6 +450,7 @@ source_set("unit_tests") {
     ":pty_console_host",
     ":safe_command_policy",
     ":sandbox_grant",
+    ":sandbox_test_state_dir",
 
     # ReadDaclEntries() and the reorder helper for the fence tests.
     ":sandbox_grant_unit_tests",

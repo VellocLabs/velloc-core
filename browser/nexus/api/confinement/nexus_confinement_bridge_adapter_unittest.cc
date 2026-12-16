@@ -24,6 +24,8 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "custom_browser/utility/nexus/shell/nexus_shell_service_impl.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
+#include "custom_browser/utility/nexus/shell/sandbox/test_state_dir_environment.h"
 #endif
 
 namespace nexus {
@@ -128,6 +130,10 @@ TEST_F(NexusConfinementBridgeAdapterTest, RefusesUnknownShapesAndOptions) {
 
 #if BUILDFLAG(IS_WIN)
 TEST_F(NexusConfinementBridgeAdapterTest, ReadinessAndPrepareCarryTheShape) {
+  // The prepare below records its root in the run's temporary state
+  // directory, never the user's own.
+  ASSERT_EQ(ConfinedWorkspaceSettings::ForCurrentUser().state_dir,
+            TestStateDir());
   mojo::PendingRemote<mojom::NexusShellService> service_remote;
   NexusShellServiceImpl service(
       service_remote.InitWithNewPipeAndPassReceiver());

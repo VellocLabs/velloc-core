@@ -30,6 +30,8 @@
 #include "custom_browser/browser/nexus/mojom/nexus_shell.mojom.h"
 #include "custom_browser/common/nexus_runtime_paths.h"
 #include "custom_browser/utility/nexus/shell/pty_console_host.h"
+#include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
+#include "custom_browser/utility/nexus/shell/sandbox/test_state_dir_environment.h"
 #include "custom_browser/utility/nexus/shell/shell_resolver.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -38,6 +40,7 @@
 
 #if BUILDFLAG(IS_WIN)
 #include "custom_browser/utility/nexus/shell/sandbox/grant_test_util_win.h"
+#include "custom_browser/utility/nexus/shell/sandbox/prepared_root_record_win.h"
 #endif
 
 namespace nexus {
@@ -2096,7 +2099,49 @@ TEST(NexusShellServiceImplTest, StreamSpawnPtyRefusesAWriteGuard) {
   EXPECT_EQ(client.launched, 0);
 }
 
+// A prepare in a test records the root under the run's temporary state
+// directory, never in the user's own record.
+TEST(NexusShellServiceImplTest, PrepareRecordsTheRootInTheTestStateDir) {
+  base::test::TaskEnvironment task_environment;
+  base::ScopedTempDir tmp;
+  ASSERT_TRUE(MakeScratchDir(tmp));
+  mojo::Remote<mojom::NexusShellService> remote;
+  NexusShellServiceImpl service(remote.BindNewPipeAndPassReceiver());
+  service.SetLocalLowDirForTesting(base::FilePath());
+  ASSERT_FALSE(WaitForCapabilities(remote).tools.empty());
+
+  WorkspaceProgressRecorder recorder;
+  mojom::WorkspacePrepareResultPtr prepared =
+      RunPrepare(remote, tmp.GetPath(), &recorder);
+  ASSERT_TRUE(prepared && prepared->ready);
+
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  const std::string folder_id = FolderIdOf(tmp.GetPath());
+  ASSERT_FALSE(folder_id.empty());
+  const std::optional<std::vector<PreparedRootEntry>> entries =
+      PreparedRootRecord(TestStateDir()).Read();
+  ASSERT_TRUE(entries.has_value());
+  EXPECT_TRUE(std::ranges::any_of(*entries, [&](const PreparedRootEntry& e) {
+    return e.folder_id == folder_id;
+  }));
+
+  WorkspaceProgressRecorder revoke_recorder;
+  EXPECT_TRUE(RunRevoke(remote, tmp.GetPath(), &revoke_recorder));
+}
+
 #endif  // BUILDFLAG(IS_WIN)
+
+// The service's state directory in this binary is the run's temporary one,
+// outside the user's runtime directory.
+TEST(NexusShellServiceImplTest, TestsNeverUseTheUsersStateDir) {
+  const base::FilePath state_dir =
+      ConfinedWorkspaceSettings::ForCurrentUser().state_dir;
+  EXPECT_EQ(state_dir, TestStateDir());
+  const base::FilePath runtime_dir = custom_browser::GetNexusRuntimeDir();
+  ASSERT_FALSE(runtime_dir.empty());
+  EXPECT_FALSE(runtime_dir.IsParent(state_dir));
+  EXPECT_NE(state_dir, runtime_dir.Append(FILE_PATH_LITERAL("sandbox")));
+}
 
 }  // namespace
 }  // namespace nexus

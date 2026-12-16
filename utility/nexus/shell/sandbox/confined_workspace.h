@@ -6,6 +6,7 @@
 #define CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_SANDBOX_CONFINED_WORKSPACE_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,10 @@ struct ConfinedWorkspaceSettings {
   // `~/.velloc/sandbox`, the user's temp directory and, on Windows, the
   // user's `AppData\LocalLow`.
   static ConfinedWorkspaceSettings ForCurrentUser();
+
+  // Replaces `ForCurrentUser`'s `state_dir` in this process; nullopt restores
+  // the user's own. Call on the main thread before any service reads it.
+  static void SetStateDirForTesting(std::optional<base::FilePath> dir);
 
   base::FilePath state_dir;
   base::FilePath temp_root;

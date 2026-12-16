@@ -4,7 +4,11 @@
 
 #include "custom_browser/utility/nexus/shell/sandbox/confined_workspace.h"
 
+#include <optional>
+#include <utility>
+
 #include "base/files/file_util.h"
+#include "base/no_destructor.h"
 #include "custom_browser/common/nexus_runtime_paths.h"
 #include "build/build_config.h"
 
@@ -20,6 +24,11 @@
 namespace nexus {
 
 namespace {
+
+std::optional<base::FilePath>& StateDirOverride() {
+  static base::NoDestructor<std::optional<base::FilePath>> dir;
+  return *dir;
+}
 
 base::FilePath LocalLowDir() {
 #if BUILDFLAG(IS_WIN)
@@ -60,10 +69,19 @@ ConfinedWorkspaceSettings::~ConfinedWorkspaceSettings() = default;
 ConfinedWorkspaceSettings ConfinedWorkspaceSettings::ForCurrentUser() {
   ConfinedWorkspaceSettings settings;
   settings.state_dir =
-      custom_browser::GetNexusRuntimeDir().Append(FILE_PATH_LITERAL("sandbox"));
+      StateDirOverride().has_value()
+          ? *StateDirOverride()
+          : custom_browser::GetNexusRuntimeDir().Append(
+                FILE_PATH_LITERAL("sandbox"));
   base::GetTempDir(&settings.temp_root);
   settings.local_low_dir = LocalLowDir();
   return settings;
+}
+
+// static
+void ConfinedWorkspaceSettings::SetStateDirForTesting(
+    std::optional<base::FilePath> dir) {
+  StateDirOverride() = std::move(dir);
 }
 
 WorkspacePrepareOptions::WorkspacePrepareOptions() = default;

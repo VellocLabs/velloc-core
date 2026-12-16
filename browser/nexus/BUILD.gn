@@ -1677,6 +1677,9 @@ source_set("unit_tests") {
     # An in-process NexusShellServiceImpl behind the shell adapter
     # (nexus_shell_bridge_adapter_unittest.cc).
     "//custom_browser/utility/nexus/shell:nexus_shell_service",
+
+    # Keeps the real shell service's sandbox state out of the user's home.
+    "//custom_browser/utility/nexus/shell:sandbox_test_state_dir",
     "//net",
 
     # TRAFFIC_ANNOTATION_FOR_TESTS (nexus_http_byte_stream_unittest.cc).

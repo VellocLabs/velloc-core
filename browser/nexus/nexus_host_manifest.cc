@@ -252,6 +252,8 @@ base::DictValue BuildNexusHostManifest(
   // Windows only (an older host would ignore the input and run unguarded).
   primitives.Append("exec.guard");
   primitives.Append("shell.spawn.guard");
+  // The guard input's `protect` list: names refused inside allowed folders.
+  primitives.Append("exec.guard.protect");
 #endif
   // A debug build offers the memory purge only to a test run (P-3).
   if (MemoryPurgeEnabledInThisProcess()) {

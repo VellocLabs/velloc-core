@@ -136,9 +136,11 @@ TEST(NexusHostManifestTest, ListsTheWriteGuardOnWindowsOnly) {
 #if BUILDFLAG(IS_WIN)
   EXPECT_TRUE(primitives->contains("exec.guard"));
   EXPECT_TRUE(primitives->contains("shell.spawn.guard"));
+  EXPECT_TRUE(primitives->contains("exec.guard.protect"));
 #else
   EXPECT_FALSE(primitives->contains("exec.guard"));
   EXPECT_FALSE(primitives->contains("shell.spawn.guard"));
+  EXPECT_FALSE(primitives->contains("exec.guard.protect"));
 #endif
 }
 

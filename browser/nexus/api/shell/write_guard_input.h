@@ -21,10 +21,13 @@ struct WriteGuardInput {
   std::string error;
 };
 
-// Contract: `input` is `{ session_id, allow }`.
+// Contract: `input` is `{ session_id, allow, protect? }`.
 //  - `session_id`: non-empty, at most 256 bytes.
 //  - `allow`: 1..256 strings of at most 32 KiB in all; each an absolute path
 //    without "..", "*" only inside a component after the drive or share.
+//  - `protect`: optional, 0..64 names of one or two components joined by
+//    "/" or "\\", each component 1..255 bytes, without "*", "?", ":", "." or
+//    "..". Sent only to a host listing `exec.guard.protect` (F-45).
 // Security: the input comes from the guest and only its form is checked; the
 // guard stops accidents, and the runtime owns the rules (F-45).
 WriteGuardInput ReadWriteGuardInput(const base::DictValue& input);

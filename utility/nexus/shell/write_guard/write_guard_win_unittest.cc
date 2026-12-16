@@ -68,6 +68,7 @@ class WriteGuardTest : public testing::Test {
     request.timeout = base::Seconds(60);
     request.max_output_bytes = 64 * 1024;
     request.write_guard_allow = allow_;
+    request.write_guard_protect = protect_;
     return RunChildProcess(request);
   }
 
@@ -108,6 +109,7 @@ class WriteGuardTest : public testing::Test {
   base::FilePath outside_;
   base::FilePath ops_;
   std::vector<base::FilePath> allow_;
+  std::vector<std::string> protect_;
 };
 
 TEST_F(WriteGuardTest, RefusesWritesOutsideAndReportsThem) {
@@ -457,6 +459,43 @@ TEST_F(WriteGuardTest, RefusesLinksAttributesAndRelativeNamesOutside) {
   EXPECT_NE(0UL, Op(L"rootrel", {out, L"rel.txt"}));
   EXPECT_FALSE(base::PathExists(outside_.Append(L"rel.txt")));
   EXPECT_EQ(0UL, Op(L"rootrel", {in, L"rel.txt"}));
+}
+
+TEST_F(WriteGuardTest, RefusesProtectedNamesBelowAnAllowedFolder) {
+  protect_ = {".git\\hooks", ".vscode", ".npmrc"};
+  const std::wstring in = project_.value();
+  ASSERT_TRUE(base::CreateDirectory(project_.Append(L".git\\hooks")));
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.vscode\\settings.json"}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_FALSE(outcome.write_guard->refused.empty());
+  EXPECT_EQ(kDenied, Op(L"mkdir", {in + L"\\.VSCode"}));
+  EXPECT_FALSE(base::PathExists(project_.Append(L".vscode")));
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.npmrc"}));
+  ASSERT_TRUE(base::CreateDirectory(project_.Append(L"sub")));
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\sub\\.npmrc"}));
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.git\\hooks\\pre-commit"}));
+  EXPECT_EQ(kDenied, Op(L"rename", {in + L"\\inside.txt", in + L"\\.npmrc"}));
+  EXPECT_TRUE(base::PathExists(project_.Append(L"inside.txt")));
+  // Neighbours of a protected name, and the rest of a protected pair's
+  // first folder, stay writable.
+  EXPECT_EQ(0UL, Op(L"write", {in + L"\\.git\\index"}));
+  EXPECT_EQ(0UL, Op(L"write", {in + L"\\.git\\hooksx"}));
+  EXPECT_EQ(0UL, Op(L"write", {in + L"\\.npmrc.bak"}));
+  EXPECT_EQ(0UL, Op(L"mkdir", {in + L"\\vscode"}));
+}
+
+TEST_F(WriteGuardTest, ARuleNamingAProtectedFolderLiftsIt) {
+  protect_ = {".vscode"};
+  const base::FilePath folder = project_.Append(L".vscode");
+  ASSERT_TRUE(base::CreateDirectory(folder));
+  allow_ = {project_, folder};
+  EXPECT_EQ(0UL, Op(L"write", {folder.value() + L"\\settings.json"}));
+  // A protected name above the allowed folder is not below it.
+  const base::FilePath above = outside_.Append(L".vscode").Append(L"work");
+  ASSERT_TRUE(base::CreateDirectory(above));
+  allow_ = {above};
+  EXPECT_EQ(0UL, Op(L"write", {above.value() + L"\\x.txt"}));
 }
 
 }  // namespace

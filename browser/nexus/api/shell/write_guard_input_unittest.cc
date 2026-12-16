@@ -6,6 +6,7 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/values.h"
@@ -72,6 +73,39 @@ TEST(WriteGuardInputTest, RefusesAnEmptyOrOversizedList) {
     large.Append("C:\\" + std::string(1000, 'a') + std::to_string(i));
   }
   EXPECT_FALSE(ReadWriteGuardInput(Input(std::move(large))).ok);
+}
+
+TEST(WriteGuardInputTest, ReadsProtectedNames) {
+  base::DictValue input = Input(Rules({"C:\\work"}));
+  input.Set("protect", Rules({".vscode", ".git/hooks", ".config\\git"}));
+  WriteGuardInput read = ReadWriteGuardInput(input);
+  ASSERT_TRUE(read.ok) << read.error;
+  EXPECT_EQ(read.policy->protect,
+            (std::vector<std::string>{".vscode", ".git\\hooks",
+                                      ".config\\git"}));
+  // Absent: nothing protected.
+  WriteGuardInput plain = ReadWriteGuardInput(Input(Rules({"C:\\work"})));
+  ASSERT_TRUE(plain.ok);
+  EXPECT_TRUE(plain.policy->protect.empty());
+}
+
+TEST(WriteGuardInputTest, RefusesMalformedProtectedNames) {
+  for (const char* name : {"", "a/b/c", "..", ".", "a/..", "/a", "a/", "*.x",
+                           "C:", "a?", "a//b"}) {
+    base::DictValue input = Input(Rules({"C:\\work"}));
+    input.Set("protect", Rules({name}));
+    EXPECT_FALSE(ReadWriteGuardInput(input).ok) << name;
+  }
+  base::DictValue not_list = Input(Rules({"C:\\work"}));
+  not_list.Set("protect", ".vscode");
+  EXPECT_FALSE(ReadWriteGuardInput(not_list).ok);
+  base::ListValue many;
+  for (int i = 0; i < 65; ++i) {
+    many.Append("n" + std::to_string(i));
+  }
+  base::DictValue too_many = Input(Rules({"C:\\work"}));
+  too_many.Set("protect", std::move(many));
+  EXPECT_FALSE(ReadWriteGuardInput(too_many).ok);
 }
 
 TEST(WriteGuardInputTest, RefusesABadSessionOrAnUnknownField) {

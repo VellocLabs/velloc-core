@@ -8,6 +8,7 @@
 //
 // Contract: the configuration arrives as a Detours payload written by the
 // parent, one "key=value" per line: "allow=" (repeated, one rule each),
+// "protect=" (repeated, one name of one or two components each),
 // "log=" (where refusals are appended) and "config=" (the same text as a
 // file, for the other-bitness helper). With no payload the DLL stays inert.
 // Security: an accident guard, not a boundary; a program that means to
@@ -135,6 +136,20 @@ NtQueryInformationFileFn g_query_information;
 
 Rule g_rules[kMaxRules];
 size_t g_rule_count;
+
+constexpr size_t kMaxProtected = 64;
+
+// One protected name after load: one component, or two consecutive ones
+// (|second_length| 0 for one), compared case-insensitively.
+struct Protected {
+  wchar_t* first;
+  size_t first_length;
+  wchar_t* second;
+  size_t second_length;
+};
+
+Protected g_protected[kMaxProtected];
+size_t g_protected_count;
 wchar_t g_log_path[1024];
 wchar_t g_config_path[1024];
 wchar_t g_dll_path[1024];
@@ -284,7 +299,11 @@ bool MatchSegment(const wchar_t* pattern, size_t pattern_length,
   return p == pattern_length;
 }
 
-bool MatchesRule(const Rule& rule, const wchar_t* path, size_t length) {
+// |matched_end|, when set, receives where the part the rule matched ends.
+bool MatchesRule(const Rule& rule,
+                 const wchar_t* path,
+                 size_t length,
+                 size_t* matched_end = nullptr) {
   if (length < rule.prefix_length ||
       !EqualI(path, rule.prefix_length, rule.prefix, rule.prefix_length)) {
     return false;
@@ -308,7 +327,50 @@ bool MatchesRule(const Rule& rule, const wchar_t* path, size_t length) {
     }
     at = end;
   }
+  if (matched_end) {
+    *matched_end = at;
+  }
   return true;
+}
+
+// The end of the path component starting at |at|.
+size_t ComponentEnd(const wchar_t* path, size_t length, size_t at) {
+  while (at < length && path[at] != L'\\') {
+    ++at;
+  }
+  return at;
+}
+
+// True when a protected name appears in |path| as whole components that
+// start past |from|, the end of the part an allow rule matched (F-45).
+bool ProtectedBelow(const wchar_t* path, size_t length, size_t from) {
+  size_t at = from;
+  while (at < length) {
+    if (path[at] == L'\\') {
+      ++at;
+      continue;
+    }
+    const size_t end = ComponentEnd(path, length, at);
+    for (size_t i = 0; i < g_protected_count; ++i) {
+      const Protected& name = g_protected[i];
+      if (!EqualI(path + at, end - at, name.first, name.first_length)) {
+        continue;
+      }
+      if (name.second_length == 0) {
+        return true;
+      }
+      if (end < length) {
+        const size_t next = end + 1;
+        const size_t next_end = ComponentEnd(path, length, next);
+        if (EqualI(path + next, next_end - next, name.second,
+                   name.second_length)) {
+          return true;
+        }
+      }
+    }
+    at = end;
+  }
+  return false;
 }
 
 // True when |path| is a folder on the way to an allowed rule: above its
@@ -359,9 +421,13 @@ bool AboveARule(const wchar_t* path, size_t length) {
   return false;
 }
 
+// Inside an allow rule and not under a protected name below that rule's
+// matched part: a rule that names the protected folder itself lifts it.
 bool InsideRoots(const wchar_t* path, size_t length) {
   for (size_t i = 0; i < g_rule_count; ++i) {
-    if (MatchesRule(g_rules[i], path, length)) {
+    size_t matched_end = 0;
+    if (MatchesRule(g_rules[i], path, length, &matched_end) &&
+        !ProtectedBelow(path, length, matched_end)) {
       return true;
     }
   }
@@ -1046,6 +1112,29 @@ void LoadRule(const wchar_t* text, size_t length) {
   }
 }
 
+// Adds one "protect=" name: one component, or two joined by "\\".
+void LoadProtected(const wchar_t* text, size_t length) {
+  if (g_protected_count >= kMaxProtected || length == 0) {
+    return;
+  }
+  wchar_t* copy = HeapCopy(text, length);
+  if (!copy) {
+    return;
+  }
+  Protected& name = g_protected[g_protected_count];
+  const size_t split = ComponentEnd(copy, length, 0);
+  name.first = copy;
+  name.first_length = split;
+  name.second = split < length ? copy + split + 1 : nullptr;
+  name.second_length = split < length ? length - split - 1 : 0;
+  if (name.first_length == 0 ||
+      (split < length && (name.second_length == 0 ||
+                          ComponentEnd(copy, length, split + 1) != length))) {
+    return;
+  }
+  ++g_protected_count;
+}
+
 // Reads the payload the parent copied in. False when there is none.
 bool ReadConfig() {
   DWORD bytes = 0;
@@ -1081,13 +1170,16 @@ bool ReadConfig() {
     g_config_path[0] = 0;
   }
   const wchar_t* line = g_config;
-  while (*line && g_rule_count < kMaxRules) {
+  while (*line) {
     const wchar_t* end = line;
     while (*end && *end != L'\n') {
       ++end;
     }
-    if (end - line > 6 && EqualI(line, 6, L"allow=", 6)) {
+    if (end - line > 6 && EqualI(line, 6, L"allow=", 6) &&
+        g_rule_count < kMaxRules) {
       LoadRule(line + 6, static_cast<size_t>(end - line - 6));
+    } else if (end - line > 8 && EqualI(line, 8, L"protect=", 8)) {
+      LoadProtected(line + 8, static_cast<size_t>(end - line - 8));
     }
     line = *end ? end + 1 : end;
   }

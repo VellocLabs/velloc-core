@@ -57,8 +57,11 @@ class WriteGuardCall {
   // `allow`: the folders the call may write in (F-45 rule form).
   // `dll_dir`: the folder holding safe_guard64.dll and
   // safe_guard32.dll.
+  // `protect`: names of one or two components ("name", "dir\\name") the
+  // guard refuses below the fixed part of the allow rule that admits a path.
   WriteGuardCall(const std::vector<base::FilePath>& allow,
-                 const base::FilePath& dll_dir);
+                 const base::FilePath& dll_dir,
+                 const std::vector<std::string>& protect = {});
   WriteGuardCall(const WriteGuardCall&) = delete;
   WriteGuardCall& operator=(const WriteGuardCall&) = delete;
   // Deletes the private folder.

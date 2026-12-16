@@ -18,6 +18,7 @@
 #include "base/path_service.h"
 #include "base/process/environment_internal.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/win/scoped_process_information.h"
 #include "base/win/startup_information.h"
 #include "custom_browser/utility/nexus/shell/write_guard/write_guard_enter_win.h"
@@ -65,7 +66,8 @@ std::wstring RuleText(const base::FilePath& rule) {
 }  // namespace
 
 WriteGuardCall::WriteGuardCall(const std::vector<base::FilePath>& allow,
-                               const base::FilePath& dll_dir) {
+                               const base::FilePath& dll_dir,
+                               const std::vector<std::string>& protect) {
   dll_ = dll_dir.Append(kDllName);
   if (dll_dir.empty() || !base::PathExists(dll_)) {
     reason_ = kWriteGuardDllMissingReason;
@@ -82,6 +84,13 @@ WriteGuardCall::WriteGuardCall(const std::vector<base::FilePath>& allow,
     const std::wstring text = RuleText(rule);
     if (text.find_first_of(L"\r\n") == std::wstring::npos) {
       config_ += L"allow=" + text + L"\n";
+    }
+  }
+  for (const std::string& name : protect) {
+    std::wstring text = base::UTF8ToWide(name);
+    std::replace(text.begin(), text.end(), L'/', L'\\');
+    if (!text.empty() && text.find_first_of(L"\r\n") == std::wstring::npos) {
+      config_ += L"protect=" + text + L"\n";
     }
   }
   config_ += L"log=" + log_.value() + L"\n";

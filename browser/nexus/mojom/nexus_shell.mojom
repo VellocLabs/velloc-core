@@ -75,6 +75,10 @@ struct ShellWriteGuardPolicy {
   // Absolute paths; a component after the drive may hold "*", which matches
   // any run of characters within that one component. 1..256 entries.
   array<mojo_base.mojom.FilePath> allow;
+  // Protected names: one or two path components ("name" or "dir\\name"),
+  // no wildcard. A write is refused when such a run of components appears
+  // below the fixed part of the allow rule that admitted it. 0..64 entries.
+  array<string> protect;
 };
 
 // What a guarded call reports with its exit (F-45). Fails open: `applied`

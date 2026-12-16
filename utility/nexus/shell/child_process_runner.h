@@ -90,6 +90,9 @@ struct ChildProcessRequest {
   // guard that cannot be set up leaves the child unguarded, and the
   // outcome's `write_guard` says so. Never set with `confinement`.
   std::optional<std::vector<base::FilePath>> write_guard_allow;
+  // With `write_guard_allow`: the protected names the guard refuses below
+  // an allow rule's fixed part (F-45).
+  std::vector<std::string> write_guard_protect;
 };
 
 #if BUILDFLAG(IS_WIN)

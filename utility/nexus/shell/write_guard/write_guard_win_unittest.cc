@@ -465,12 +465,13 @@ TEST_F(WriteGuardTest, RefusesProtectedNamesBelowAnAllowedFolder) {
   protect_ = {".git\\hooks", ".vscode", ".npmrc"};
   const std::wstring in = project_.value();
   ASSERT_TRUE(base::CreateDirectory(project_.Append(L".git\\hooks")));
+  EXPECT_EQ(kDenied, Op(L"mkdir", {in + L"\\.VSCode"}));
+  EXPECT_FALSE(base::PathExists(project_.Append(L".vscode")));
+  ASSERT_TRUE(base::CreateDirectory(project_.Append(L".vscode")));
   ChildProcessOutcome outcome;
   EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.vscode\\settings.json"}, &outcome));
   ASSERT_TRUE(outcome.write_guard);
   EXPECT_FALSE(outcome.write_guard->refused.empty());
-  EXPECT_EQ(kDenied, Op(L"mkdir", {in + L"\\.VSCode"}));
-  EXPECT_FALSE(base::PathExists(project_.Append(L".vscode")));
   EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.npmrc"}));
   ASSERT_TRUE(base::CreateDirectory(project_.Append(L"sub")));
   EXPECT_EQ(kDenied, Op(L"write", {in + L"\\sub\\.npmrc"}));

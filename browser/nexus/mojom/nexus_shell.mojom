@@ -79,6 +79,10 @@ struct ShellWriteGuardPolicy {
   // no wildcard. A write is refused when such a run of components appears
   // below the fixed part of the allow rule that admitted it. 0..64 entries.
   array<string> protect;
+  // Name patterns ("*" matches any run of characters) of one component: a
+  // path whose last component matches one is not refused for a protected
+  // name above it. 0..8 entries.
+  array<string> exempt;
 };
 
 // What a guarded call reports with its exit (F-45). Fails open: `applied`

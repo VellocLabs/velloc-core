@@ -20,7 +20,9 @@ namespace {
 constexpr char kSessionKey[] = "session_id";
 constexpr char kAllowKey[] = "allow";
 constexpr char kProtectKey[] = "protect";
+constexpr char kExemptKey[] = "exempt";
 constexpr size_t kMaxProtected = 64;
+constexpr size_t kMaxExempt = 8;
 constexpr size_t kMaxComponentBytes = 255;
 constexpr size_t kMaxSessionIdBytes = 256;
 constexpr size_t kMaxRules = 256;
@@ -87,11 +89,19 @@ std::optional<std::string> ProtectedName(std::string_view name) {
                            : base::StrCat({parts[0], "\\", parts[1]});
 }
 
+bool ValidExempt(std::string_view pattern) {
+  return !pattern.empty() && pattern.size() <= kMaxComponentBytes &&
+         pattern != "." && pattern != ".." &&
+         pattern.find_first_of(std::string_view("/\\?:\0\r\n", 7)) ==
+             std::string_view::npos;
+}
+
 }  // namespace
 
 WriteGuardInput ReadWriteGuardInput(const base::DictValue& input) {
   for (const auto [key, value] : input) {
-    if (key != kSessionKey && key != kAllowKey && key != kProtectKey) {
+    if (key != kSessionKey && key != kAllowKey && key != kProtectKey &&
+        key != kExemptKey) {
       return Refuse(base::StrCat({"guard has no field '", key, "'"}));
     }
   }
@@ -136,6 +146,19 @@ WriteGuardInput ReadWriteGuardInput(const base::DictValue& input) {
             "guard.protect entries must be one or two plain path components");
       }
       out.policy->protect.push_back(std::move(*read));
+    }
+  }
+  if (const base::Value* exempt = input.Find(kExemptKey)) {
+    const base::ListValue* patterns = exempt->GetIfList();
+    if (!patterns || patterns->size() > kMaxExempt) {
+      return Refuse("guard.exempt must be a list of at most 8 patterns");
+    }
+    for (const base::Value& entry : *patterns) {
+      const std::string* pattern = entry.GetIfString();
+      if (!pattern || !ValidExempt(*pattern)) {
+        return Refuse("guard.exempt entries must be one path component");
+      }
+      out.policy->exempt.push_back(*pattern);
     }
   }
   out.ok = true;

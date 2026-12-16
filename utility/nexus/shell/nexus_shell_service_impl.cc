@@ -934,6 +934,7 @@ bool NexusShellServiceImpl::ApplyWriteGuard(
   }
   request->write_guard_allow = options.write_guard->allow;
   request->write_guard_protect = options.write_guard->protect;
+  request->write_guard_exempt = options.write_guard->exempt;
   return true;
 }
 

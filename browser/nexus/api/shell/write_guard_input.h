@@ -28,6 +28,9 @@ struct WriteGuardInput {
 //  - `protect`: optional, 0..64 names of one or two components joined by
 //    "/" or "\\", each component 1..255 bytes, without "*", "?", ":", "." or
 //    "..". Sent only to a host listing `exec.guard.protect` (F-45).
+//  - `exempt`: optional, 0..8 patterns of one component of 1..255 bytes,
+//    without separators, "?", ":", "." or "..", written below a protected
+//    name and still allowed.
 // Security: the input comes from the guest and only its form is checked; the
 // guard stops accidents, and the runtime owns the rules (F-45).
 WriteGuardInput ReadWriteGuardInput(const base::DictValue& input);

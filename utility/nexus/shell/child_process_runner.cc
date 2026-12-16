@@ -503,7 +503,7 @@ ChildProcessOutcome RunChildProcessWithOutput(
   bool guard_job_assigned = false;
   if (request.write_guard_allow) {
     guard.emplace(*request.write_guard_allow, WriteGuardCall::DefaultDllDir(),
-                  request.write_guard_protect);
+                  request.write_guard_protect, request.write_guard_exempt);
     process = guard->Launch(WindowsCommandLineFor(request), request.cwd,
                             request.env, request.inherit_environment,
                             stdin_handle.get(), stdout_handle.get(),

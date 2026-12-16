@@ -8,7 +8,8 @@ namespace nexus {
 
 WriteGuardCall::WriteGuardCall(const std::vector<base::FilePath>& allow,
                                const base::FilePath& dll_dir,
-                               const std::vector<std::string>& protect)
+                               const std::vector<std::string>& protect,
+                               const std::vector<std::string>& exempt)
     : reason_(kWriteGuardUnsupportedReason) {}
 
 WriteGuardCall::~WriteGuardCall() = default;

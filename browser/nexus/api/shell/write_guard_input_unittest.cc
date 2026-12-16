@@ -108,6 +108,19 @@ TEST(WriteGuardInputTest, RefusesMalformedProtectedNames) {
   EXPECT_FALSE(ReadWriteGuardInput(too_many).ok);
 }
 
+TEST(WriteGuardInputTest, ReadsExemptPatterns) {
+  base::DictValue input = Input(Rules({"C:\\work"}));
+  input.Set("exempt", Rules({"*.sample"}));
+  WriteGuardInput read = ReadWriteGuardInput(input);
+  ASSERT_TRUE(read.ok) << read.error;
+  EXPECT_EQ(read.policy->exempt, (std::vector<std::string>{"*.sample"}));
+  for (const char* pattern : {"", "a/b", "a\\b", "..", "a?"}) {
+    base::DictValue bad = Input(Rules({"C:\\work"}));
+    bad.Set("exempt", Rules({pattern}));
+    EXPECT_FALSE(ReadWriteGuardInput(bad).ok) << pattern;
+  }
+}
+
 TEST(WriteGuardInputTest, RefusesABadSessionOrAnUnknownField) {
   EXPECT_FALSE(ReadWriteGuardInput(Input(Rules({"C:\\a"}), "")).ok);
   EXPECT_FALSE(

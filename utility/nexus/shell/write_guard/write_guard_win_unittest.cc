@@ -69,6 +69,7 @@ class WriteGuardTest : public testing::Test {
     request.max_output_bytes = 64 * 1024;
     request.write_guard_allow = allow_;
     request.write_guard_protect = protect_;
+    request.write_guard_exempt = exempt_;
     return RunChildProcess(request);
   }
 
@@ -110,6 +111,7 @@ class WriteGuardTest : public testing::Test {
   base::FilePath ops_;
   std::vector<base::FilePath> allow_;
   std::vector<std::string> protect_;
+  std::vector<std::string> exempt_;
 };
 
 TEST_F(WriteGuardTest, RefusesWritesOutsideAndReportsThem) {
@@ -465,9 +467,8 @@ TEST_F(WriteGuardTest, RefusesProtectedNamesBelowAnAllowedFolder) {
   protect_ = {".git\\hooks", ".vscode", ".npmrc"};
   const std::wstring in = project_.value();
   ASSERT_TRUE(base::CreateDirectory(project_.Append(L".git\\hooks")));
-  EXPECT_EQ(kDenied, Op(L"mkdir", {in + L"\\.VSCode"}));
-  EXPECT_FALSE(base::PathExists(project_.Append(L".vscode")));
-  ASSERT_TRUE(base::CreateDirectory(project_.Append(L".vscode")));
+  // An empty folder of a protected name writes nothing.
+  EXPECT_EQ(0UL, Op(L"mkdir", {in + L"\\.VSCode"}));
   ChildProcessOutcome outcome;
   EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.vscode\\settings.json"}, &outcome));
   ASSERT_TRUE(outcome.write_guard);
@@ -484,6 +485,19 @@ TEST_F(WriteGuardTest, RefusesProtectedNamesBelowAnAllowedFolder) {
   EXPECT_EQ(0UL, Op(L"write", {in + L"\\.git\\hooksx"}));
   EXPECT_EQ(0UL, Op(L"write", {in + L"\\.npmrc.bak"}));
   EXPECT_EQ(0UL, Op(L"mkdir", {in + L"\\vscode"}));
+}
+
+TEST_F(WriteGuardTest, AnExemptNameBelowAProtectedFolderIsWritable) {
+  protect_ = {".git\\hooks", ".npmrc"};
+  exempt_ = {"*.sample"};
+  const std::wstring in = project_.value();
+  EXPECT_EQ(0UL, Op(L"mkdir", {in + L"\\.git"}));
+  EXPECT_EQ(0UL, Op(L"mkdir", {in + L"\\.git\\hooks"}));
+  EXPECT_EQ(0UL, Op(L"write", {in + L"\\.git\\hooks\\pre-commit.sample"}));
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.git\\hooks\\pre-commit"}));
+  // A protected name that is itself the last component is not exempt.
+  exempt_ = {".npm*"};
+  EXPECT_EQ(kDenied, Op(L"write", {in + L"\\.npmrc"}));
 }
 
 TEST_F(WriteGuardTest, ARuleNamingAProtectedFolderLiftsIt) {

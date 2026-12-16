@@ -249,7 +249,7 @@ StreamingChildProcess::LaunchResult StreamingChildProcess::LaunchOnWorker(
     // Windowless, inside a KILL_ON_JOB_CLOSE job like the unguarded child.
     result.write_guard = std::make_unique<WriteGuardCall>(
         *request.write_guard_allow, WriteGuardCall::DefaultDllDir(),
-        request.write_guard_protect);
+        request.write_guard_protect, request.write_guard_exempt);
     base::win::ScopedHandle guard_job = CreateConfinedChildJob();
     bool job_assigned = false;
     process = result.write_guard->Launch(

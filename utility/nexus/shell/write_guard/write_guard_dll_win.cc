@@ -9,6 +9,7 @@
 // Contract: the configuration arrives as a Detours payload written by the
 // parent, one "key=value" per line: "allow=" (repeated, one rule each),
 // "protect=" (repeated, one name of one or two components each),
+// "exempt=" (repeated, a name pattern written below a protected name),
 // "log=" (where refusals are appended) and "config=" (the same text as a
 // file, for the other-bitness helper). With no payload the DLL stays inert.
 // Security: an accident guard, not a boundary; a program that means to
@@ -150,6 +151,13 @@ struct Protected {
 
 Protected g_protected[kMaxProtected];
 size_t g_protected_count;
+
+// "exempt=" name patterns: a last component matching one is not refused for
+// a protected name above it.
+constexpr size_t kMaxExempt = 8;
+const wchar_t* g_exempt[kMaxExempt];
+size_t g_exempt_lengths[kMaxExempt];
+size_t g_exempt_count;
 wchar_t g_log_path[1024];
 wchar_t g_config_path[1024];
 wchar_t g_dll_path[1024];
@@ -341,9 +349,10 @@ size_t ComponentEnd(const wchar_t* path, size_t length, size_t at) {
   return at;
 }
 
-// True when a protected name appears in |path| as whole components that
-// start past |from|, the end of the part an allow rule matched (F-45).
-bool ProtectedBelow(const wchar_t* path, size_t length, size_t from) {
+// Where the first protected name in |path| ends, looking only at whole
+// components that start past |from| (the end of the part an allow rule
+// matched); 0 when there is none (F-45).
+size_t ProtectedRunEnd(const wchar_t* path, size_t length, size_t from) {
   size_t at = from;
   while (at < length) {
     if (path[at] == L'\\') {
@@ -357,18 +366,33 @@ bool ProtectedBelow(const wchar_t* path, size_t length, size_t from) {
         continue;
       }
       if (name.second_length == 0) {
-        return true;
+        return end;
       }
       if (end < length) {
         const size_t next = end + 1;
         const size_t next_end = ComponentEnd(path, length, next);
         if (EqualI(path + next, next_end - next, name.second,
                    name.second_length)) {
-          return true;
+          return next_end;
         }
       }
     }
     at = end;
+  }
+  return 0;
+}
+
+// Whether the last component of |path| matches an "exempt=" pattern.
+bool ExemptName(const wchar_t* path, size_t length) {
+  size_t start = length;
+  while (start > 0 && path[start - 1] != L'\\') {
+    --start;
+  }
+  for (size_t i = 0; i < g_exempt_count; ++i) {
+    if (MatchSegment(g_exempt[i], g_exempt_lengths[i], path + start,
+                     length - start)) {
+      return true;
+    }
   }
   return false;
 }
@@ -422,14 +446,27 @@ bool AboveARule(const wchar_t* path, size_t length) {
 }
 
 // Inside an allow rule and not under a protected name below that rule's
-// matched part: a rule that names the protected folder itself lifts it.
-bool InsideRoots(const wchar_t* path, size_t length) {
+// matched part: a rule that names the protected folder itself lifts it. A
+// name below a protected name that matches an "exempt=" pattern stays
+// writable. |*protected_itself|, when set, says whether a refusal came only
+// from a protected name that is |path|'s own last component.
+bool InsideRoots(const wchar_t* path,
+                 size_t length,
+                 bool* protected_itself = nullptr) {
+  bool itself = false;
   for (size_t i = 0; i < g_rule_count; ++i) {
     size_t matched_end = 0;
-    if (MatchesRule(g_rules[i], path, length, &matched_end) &&
-        !ProtectedBelow(path, length, matched_end)) {
+    if (!MatchesRule(g_rules[i], path, length, &matched_end)) {
+      continue;
+    }
+    const size_t run_end = ProtectedRunEnd(path, length, matched_end);
+    if (run_end == 0 || (run_end < length && ExemptName(path, length))) {
       return true;
     }
+    itself = itself || run_end == length;
+  }
+  if (protected_itself) {
+    *protected_itself = itself;
   }
   return false;
 }
@@ -694,7 +731,8 @@ Decision CheckName(const wchar_t* api,
   if (create_only && existing) {
     return Decision::kAllow;
   }
-  if (InsideRoots(path.get(), length)) {
+  bool protected_itself = false;
+  if (InsideRoots(path.get(), length, &protected_itself)) {
     // A data write through a name inside reaches every other name of the
     // same file.
     if (existing && !name_only &&
@@ -716,8 +754,9 @@ Decision CheckName(const wchar_t* api,
     }
     return Decision::kAllow;
   }
-  // An empty folder on the way to an allowed folder writes nothing else (G18).
-  if (folder_create && AboveARule(path.get(), length)) {
+  // An empty folder on the way to an allowed folder writes nothing else (G18),
+  // nor does an empty folder of a protected name (git init's hooks folder).
+  if (folder_create && (protected_itself || AboveARule(path.get(), length))) {
     if (g_verbose) {
       Log(Text().Add(L"ALLOW-PARENT ").Add(api).Add(L" path=").Add(path.get()));
     }
@@ -1180,6 +1219,13 @@ bool ReadConfig() {
       LoadRule(line + 6, static_cast<size_t>(end - line - 6));
     } else if (end - line > 8 && EqualI(line, 8, L"protect=", 8)) {
       LoadProtected(line + 8, static_cast<size_t>(end - line - 8));
+    } else if (end - line > 7 && EqualI(line, 7, L"exempt=", 7) &&
+               g_exempt_count < kMaxExempt) {
+      wchar_t* pattern = HeapCopy(line + 7, static_cast<size_t>(end - line - 7));
+      if (pattern) {
+        g_exempt[g_exempt_count] = pattern;
+        g_exempt_lengths[g_exempt_count++] = static_cast<size_t>(end - line - 7);
+      }
     }
     line = *end ? end + 1 : end;
   }

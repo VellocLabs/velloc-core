@@ -93,6 +93,8 @@ struct ChildProcessRequest {
   // With `write_guard_allow`: the protected names the guard refuses below
   // an allow rule's fixed part (F-45).
   std::vector<std::string> write_guard_protect;
+  // Name patterns still allowed below a protected name.
+  std::vector<std::string> write_guard_exempt;
 };
 
 #if BUILDFLAG(IS_WIN)

@@ -59,9 +59,11 @@ class WriteGuardCall {
   // safe_guard32.dll.
   // `protect`: names of one or two components ("name", "dir\\name") the
   // guard refuses below the fixed part of the allow rule that admits a path.
+  // `exempt`: last-component patterns still allowed below a protected name.
   WriteGuardCall(const std::vector<base::FilePath>& allow,
                  const base::FilePath& dll_dir,
-                 const std::vector<std::string>& protect = {});
+                 const std::vector<std::string>& protect = {},
+                 const std::vector<std::string>& exempt = {});
   WriteGuardCall(const WriteGuardCall&) = delete;
   WriteGuardCall& operator=(const WriteGuardCall&) = delete;
   // Deletes the private folder.

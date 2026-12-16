@@ -67,7 +67,8 @@ std::wstring RuleText(const base::FilePath& rule) {
 
 WriteGuardCall::WriteGuardCall(const std::vector<base::FilePath>& allow,
                                const base::FilePath& dll_dir,
-                               const std::vector<std::string>& protect) {
+                               const std::vector<std::string>& protect,
+                               const std::vector<std::string>& exempt) {
   dll_ = dll_dir.Append(kDllName);
   if (dll_dir.empty() || !base::PathExists(dll_)) {
     reason_ = kWriteGuardDllMissingReason;
@@ -91,6 +92,12 @@ WriteGuardCall::WriteGuardCall(const std::vector<base::FilePath>& allow,
     std::replace(text.begin(), text.end(), L'/', L'\\');
     if (!text.empty() && text.find_first_of(L"\r\n") == std::wstring::npos) {
       config_ += L"protect=" + text + L"\n";
+    }
+  }
+  for (const std::string& pattern : exempt) {
+    const std::wstring text = base::UTF8ToWide(pattern);
+    if (!text.empty() && text.find_first_of(L"\\/\r\n") == std::wstring::npos) {
+      config_ += L"exempt=" + text + L"\n";
     }
   }
   config_ += L"log=" + log_.value() + L"\n";

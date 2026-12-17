@@ -141,6 +141,7 @@ class WatermarkView;
 
 namespace custom_browser {
 class CustomBrowserViewLayout;
+class LastFrameCover;
 }  // namespace custom_browser
 
 struct CustomBrowserViews {
@@ -209,6 +210,9 @@ class CustomBrowserView : public BrowserView,
   // The first show of a kNexus window that follows a close fades the window
   // in over kWindowFadeInDuration; the page loads meanwhile (P-6).
   void MaybeStartWindowFadeIn();
+  // With the fade, a window that follows a close draws that close's frame
+  // natively over its page until the page takes over (P-6).
+  void MaybeStartLastFrameCover();
   void StepWindowFadeIn();
   void EndWindowFadeIn();
   void Activate() override;
@@ -261,6 +265,14 @@ class CustomBrowserView : public BrowserView,
   // the window has, so closing and reopening it never grows it.
   void SaveWindowPlacement(const gfx::Rect& bounds,
                            ui::mojom::WindowShowState show_state) override;
+  // views::WidgetDelegate: the agent-tab host saves no placement; it is never
+  // shown, and the pref is the one the kNexus window reopens with.
+  bool ShouldSaveWindowPlacement() const override;
+  // views::WidgetDelegate: never places a window by the agent-tab host.
+  bool GetSavedWindowPlacement(
+      const views::Widget* widget,
+      gfx::Rect* bounds,
+      ui::mojom::WindowShowState* show_state) const override;
 
   // Stores the active Nexus session's display title (already sanitized by
   // NexusUiBridgeAdapter) and refreshes the title bar. Empty clears back to
@@ -401,6 +413,7 @@ private:
   bool shown_once_ = false;
   base::TimeTicks window_fade_in_start_;
   base::RepeatingTimer window_fade_in_timer_;
+  std::unique_ptr<custom_browser::LastFrameCover> last_frame_cover_;
   base::WeakPtrFactory<CustomBrowserView> weak_ptr_factory_{this};
 };
 

@@ -10,16 +10,21 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
+#include "base/memory/raw_ptr.h"
 #include "base/supports_user_data.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window_state.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/window_sizer/window_sizer.h"
 #include "components/keep_alive_registry/keep_alive_registry.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "components/tabs/public/tab_group.h"
@@ -31,7 +36,10 @@
 #include "custom_browser/browser/nexus/session/nexus_utility_tab_tag.h"
 #include "custom_browser/ui/view/agent_tab_host_policy.h"
 #include "custom_browser/ui/view/custom_browser_view.h"
+#include "custom_browser/ui/view/saved_window_placement.h"
 #include "ui/base/base_window.h"
+#include "ui/base/mojom/window_show_state.mojom.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace custom_browser::agent_tab_host {
 
@@ -60,6 +68,71 @@ std::string SessionKeyOf(content::WebContents* contents) {
   const std::string* key = ::nexus::NexusSessionTabTag::SessionKeyFor(contents);
   return key ? *key : std::string();
 }
+
+// The most recently active normal window; hosts are left out when |skip_hosts|.
+BrowserWindowInterface* LastNormalWindow(bool skip_hosts) {
+  BrowserWindowInterface* found = nullptr;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&](BrowserWindowInterface* window) {
+        if (!window ||
+            window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+            (skip_hosts && IsHost(window))) {
+          return true;
+        }
+        found = window;
+        return false;
+      });
+  return found;
+}
+
+// WindowSizer's two sources of a placement, hosts left out of the first.
+class PlacementWithoutHost : public WindowSizer::StateProvider {
+ public:
+  explicit PlacementWithoutHost(BrowserWindowInterface* browser)
+      : browser_(browser) {}
+
+  bool GetPersistentState(
+      gfx::Rect* bounds,
+      gfx::Rect* work_area,
+      ui::mojom::WindowShowState* show_state) const override {
+    const std::optional<SavedWindowPlacement> saved =
+        ParseSavedWindowPlacement(chrome::GetWindowPlacementDictionaryReadOnly(
+            chrome::GetWindowName(browser_),
+            browser_->GetProfile()->GetPrefs()));
+    if (!saved) {
+      return false;
+    }
+    *bounds = saved->bounds;
+    *work_area = saved->work_area;
+    if (saved->maximized) {
+      MaximizeIfDefault(show_state);
+    }
+    return true;
+  }
+
+  bool GetLastActiveWindowState(
+      gfx::Rect* bounds,
+      ui::mojom::WindowShowState* show_state) const override {
+    BrowserWindowInterface* last = LastNormalWindow(/*skip_hosts=*/true);
+    if (!last) {
+      return false;
+    }
+    *bounds = last->GetWindow()->GetRestoredBounds();
+    if (last->GetWindow()->IsMaximized()) {
+      MaximizeIfDefault(show_state);
+    }
+    return true;
+  }
+
+ private:
+  static void MaximizeIfDefault(ui::mojom::WindowShowState* show_state) {
+    if (*show_state == ui::mojom::WindowShowState::kDefault) {
+      *show_state = ui::mojom::WindowShowState::kMaximized;
+    }
+  }
+
+  const raw_ptr<BrowserWindowInterface> browser_;
+};
 
 // Creates |profile|'s host. |bounds| sizes the hidden window, and so its
 // tabs; empty takes the default placement.
@@ -229,6 +302,24 @@ void AddTabToSessionGroup(TabStripModel* strip,
             /*is_collapsed=*/false),
         /*is_customized=*/true);
   }
+}
+
+bool PlaceWindowWithoutHost(BrowserWindowInterface* browser,
+                            gfx::Rect* bounds,
+                            ui::mojom::WindowShowState* show_state) {
+  // A browser that already has its window is placed by that window.
+  if (!browser || browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      browser->GetWindow() ||
+      !BrowserInitState::From(browser)->override_bounds().IsEmpty() ||
+      !IsHost(LastNormalWindow(/*skip_hosts=*/false))) {
+    return false;
+  }
+  WindowSizer::GetBrowserWindowBoundsAndShowState(
+      std::make_unique<PlacementWithoutHost>(browser), gfx::Rect(), browser,
+      bounds, show_state);
+  chrome::internal::UpdateWindowBoundsAndShowStateFromCommandLine(
+      *base::CommandLine::ForCurrentProcess(), bounds, show_state);
+  return true;
 }
 
 }  // namespace custom_browser::agent_tab_host

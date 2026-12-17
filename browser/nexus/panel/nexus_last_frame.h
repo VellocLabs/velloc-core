@@ -16,8 +16,8 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "content/public/browser/render_widget_host_view.h"
-
-class SkBitmap;
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace content {
 class WebContents;
@@ -25,14 +25,23 @@ class WebContents;
 
 namespace nexus {
 
+// `page` (device pixels of a view `page_size` in view coordinates) with
+// `inset` drawn over it, scaled to fill `inset_bounds` (view coordinates).
+// `page` itself when there is no inset to draw.
+SkBitmap ComposeLastFrame(const SkBitmap& page,
+                          const gfx::Size& page_size,
+                          const SkBitmap& inset,
+                          const gfx::Rect& inset_bounds);
+
 // What the kNexus window showed when it last closed: one PNG, held in memory
 // only, that the next window's page draws under its boot overlay until its
 // own content is ready. (P-6)
 //
 // Contract: UI thread. At most one frame is held; a new capture replaces it
-// and a failed one clears it. A frame is offered to one page only, the first
-// to ask after OfferToNextPage(), and dropped kHoldAfterOffer later: it is
-// drawn by the window that follows the close and by nothing after it.
+// and a failed one clears it. A frame is offered to one page only, the one
+// OfferTo() names, and dropped kHoldAfterOffer after that page asks: it is
+// drawn by the window that follows the close and by nothing after it. Any
+// other page that asks gets nothing and leaves the frame as it is.
 // Security: the frame is a picture of the user's sessions. It is never
 // written to disk and is served only to the profile's own top-chrome page.
 class NexusLastFrame {
@@ -53,17 +62,25 @@ class NexusLastFrame {
   // later than kCaptureTimeout, and at once for a contents with no view);
   // the PNG is encoded off the UI thread after that.
   void Capture(content::WebContents* contents, base::OnceClosure done);
+  // The same, with `inset` (a page drawn over `contents`, such as a shown
+  // agent tab) copied at once too and painted into the frame at
+  // `inset_bounds`, in `contents`' view coordinates. `done` waits for both
+  // copies; a failed inset copy leaves its area as `contents` drew it.
+  void Capture(content::WebContents* contents,
+               content::WebContents* inset,
+               const gfx::Rect& inset_bounds,
+               base::OnceClosure done);
 
   void Clear();
 
-  // The next page to ask may have the frame: called as a kNexus window
+  // The page of `contents` may have the frame: called as a kNexus window
   // creates a fresh page. An offer left open by an earlier window that never
   // asked is not renewed; its frame is dropped instead.
-  void OfferToNextPage();
-  // Whether the asking page may draw the frame: true once per offer, and
-  // only while a frame is held. A page that asks with no offer open, as a
-  // reload of an open window's page does, drops the frame.
-  bool TakeOffer();
+  void OfferTo(content::WebContents* contents);
+  // Whether the page of `contents` may draw the frame: true once per offer,
+  // and only while a frame is held. The offered page asking again, as its
+  // reload does, drops the frame.
+  bool TakeOffer(content::WebContents* contents);
 
   // Null while no frame is held.
   scoped_refptr<base::RefCountedMemory> png() const { return png_; }
@@ -71,17 +88,23 @@ class NexusLastFrame {
   void SetForTesting(scoped_refptr<base::RefCountedMemory> png);
 
  private:
+  // One capture's copies, joined once both have answered.
+  struct Pending;
   void OnCopied(uint64_t generation,
-                base::OnceClosure done,
+                scoped_refptr<base::RefCountedData<Pending>> pending,
+                bool is_inset,
                 const content::CopyFromSurfaceResult& result);
+  void Encode(uint64_t generation, SkBitmap bitmap);
   void OnEncoded(uint64_t generation,
                  std::optional<std::vector<uint8_t>> png);
 
   // Bumped by every Capture and Clear: a result of an older one is dropped.
   uint64_t generation_ = 0;
   scoped_refptr<base::RefCountedMemory> png_;
-  // OfferToNextPage() was called and no page has asked since.
+  // OfferTo() was called and its page has not asked since.
   bool offer_open_ = false;
+  // The page of the last OfferTo(), until the frame is cleared.
+  base::WeakPtr<content::WebContents> offered_to_;
   base::OneShotTimer hold_timer_;
   base::WeakPtrFactory<NexusLastFrame> weak_ptr_factory_{this};
 };

@@ -13,9 +13,15 @@
 
 #include <string_view>
 
+#include "ui/base/mojom/window_show_state.mojom-forward.h"
+
 class BrowserWindowInterface;
 class Profile;
 class TabStripModel;
+
+namespace gfx {
+class Rect;
+}  // namespace gfx
 
 namespace custom_browser::agent_tab_host {
 
@@ -50,6 +56,14 @@ void MoveTabsFromHost(BrowserWindowInterface* nexus_window);
 void AddTabToSessionGroup(TabStripModel* strip,
                           int index,
                           std::string_view session_key);
+
+// Places the new window |browser| when the window it would be placed by is a
+// host: by the most recent normal window that is none, else by the placement
+// saved in the profile, else by the default. Returns false, touching nothing,
+// when no host is in the way or |browser| has bounds of its own.
+bool PlaceWindowWithoutHost(BrowserWindowInterface* browser,
+                            gfx::Rect* bounds,
+                            ui::mojom::WindowShowState* show_state);
 
 }  // namespace custom_browser::agent_tab_host
 

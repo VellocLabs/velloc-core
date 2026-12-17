@@ -62,6 +62,8 @@
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "custom_browser/ui/view/window_fade_in.h"
+#include "custom_browser/ui/view/last_frame_cover.h"
+#include "custom_browser/browser/nexus/panel/nexus_background_panel_host.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/view.h"
 #include "ui/views/controls/webview/webview.h"
@@ -312,6 +314,23 @@ void CustomBrowserView::SaveWindowPlacement(
   }
 #endif
   BrowserView::SaveWindowPlacement(saved_bounds, show_state);
+}
+
+bool CustomBrowserView::ShouldSaveWindowPlacement() const {
+  return !agent_tab_host_ && BrowserView::ShouldSaveWindowPlacement();
+}
+
+bool CustomBrowserView::GetSavedWindowPlacement(
+    const views::Widget* widget,
+    gfx::Rect* bounds,
+    ui::mojom::WindowShowState* show_state) const {
+  // WindowSizer takes a mutable browser, which a const view does not give.
+  if (custom_browser::agent_tab_host::PlaceWindowWithoutHost(
+          const_cast<CustomBrowserView*>(this)->browser(), bounds,
+          show_state)) {
+    return true;
+  }
+  return BrowserView::GetSavedWindowPlacement(widget, bounds, show_state);
 }
 
 std::u16string CustomBrowserView::GetAccessibleWindowTitle() const {
@@ -878,6 +897,9 @@ void CustomBrowserView::TakeTabsFromHostSoon() {
                            !view->browser()->tab_strip_model()->closing_all()) {
                          custom_browser::agent_tab_host::MoveTabsFromHost(
                              view->browser());
+                         if (view->last_frame_cover_) {
+                           view->last_frame_cover_->Raise();
+                         }
                        }
                      },
                      weak_ptr_factory_.GetWeakPtr()));
@@ -904,6 +926,9 @@ void CustomBrowserView::OnLastFrameCaptured() {
 }
 
 views::CloseRequestResult CustomBrowserView::OnWindowCloseRequested() {
+  if (last_frame_cover_) {
+    last_frame_cover_->Release();
+  }
   if (last_frame_capture_pending_) {
     return views::CloseRequestResult::kCannotClose;
   }
@@ -937,6 +962,7 @@ void CustomBrowserView::OnWidgetActivationChanged(views::Widget* widget,
 
 void CustomBrowserView::Show() {
   if (!agent_tab_host_) {
+    MaybeStartLastFrameCover();
     MaybeStartWindowFadeIn();
     BrowserView::Show();
   }
@@ -944,9 +970,36 @@ void CustomBrowserView::Show() {
 
 void CustomBrowserView::ShowInactive() {
   if (!agent_tab_host_) {
+    MaybeStartLastFrameCover();
     MaybeStartWindowFadeIn();
     BrowserView::ShowInactive();
   }
+}
+
+void CustomBrowserView::MaybeStartLastFrameCover() {
+  if (shown_once_ || !IsNexusUIMode() || !custom_browser_webui_view_ ||
+      !custom_browser_webui_view_->follows_closed_window()) {
+    return;
+  }
+  auto* host = nexus::NexusBackgroundPanelHostFactory::GetForProfileIfExists(
+      GetProfile());
+  content::WebContents* page = custom_browser_webui_view_->GetWebContents();
+  if (!host || !page) {
+    return;
+  }
+  last_frame_cover_ = std::make_unique<custom_browser::LastFrameCover>(
+      custom_browser_webui_view_.get(), host->last_frame().png());
+  // The cover hides the page from window occlusion; the page must still
+  // render and boot under it.
+  page->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  custom_browser::SetLastFrameCoverReleaseHook(
+      page, base::BindOnce(
+                [](base::WeakPtr<CustomBrowserView> view) {
+                  if (view && view->last_frame_cover_) {
+                    view->last_frame_cover_->Release();
+                  }
+                },
+                weak_ptr_factory_.GetWeakPtr()));
 }
 
 void CustomBrowserView::MaybeStartWindowFadeIn() {

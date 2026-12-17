@@ -465,6 +465,17 @@ export class NexusViewElement extends CrLitElement {
     this.closeWelcome_();
   }
 
+  // The window may draw the last frame natively over this page until the
+  // page's own sharp copy is about to fade, or its UI is up without one (P-6).
+  private lastFrameCoverReleased_ = false;
+  private releaseLastFrameCover_() {
+    if (this.lastFrameCoverReleased_) {
+      return;
+    }
+    this.lastFrameCoverReleased_ = true;
+    chrome.send('releaseLastFrameCover');
+  }
+
   private closeWelcome_() {
     const welcome = this.shadowRoot?.querySelector('nexus-welcome');
     if (welcome?.showsLastFrame && this.welcomeLeaveTimer_ === null) {
@@ -472,6 +483,7 @@ export class NexusViewElement extends CrLitElement {
       this.welcomeLeaving_ = true;
       this.welcomeLeaveTimer_ = setTimeout(() => {
         this.welcomeFading_ = true;
+        this.releaseLastFrameCover_();
         this.toggleAttribute('last-frame-faded', true);
         this.requestUpdate();
         this.welcomeLeaveTimer_ = setTimeout(() => {
@@ -481,6 +493,9 @@ export class NexusViewElement extends CrLitElement {
           this.requestUpdate();
         }, WELCOME_FADE_MS);
       }, welcome.sharpenLeftMs);
+    }
+    if (this.welcomeLeaveTimer_ === null) {
+      this.releaseLastFrameCover_();
     }
     this.bootWelcomeDismissed_ = true;
     this.clearWelcomeStallTimer_();
@@ -570,6 +585,7 @@ export class NexusViewElement extends CrLitElement {
     this.welcomeStallTimer_ = setTimeout(() => {
       this.welcomeStallTimer_ = null;
       this.welcomeStalled_ = true;
+      this.releaseLastFrameCover_();
       console.warn(bootWaitNotice(
           `welcome (stage ${this.loadingStage_})`,
           'boot progress or the ready signal of the guest',

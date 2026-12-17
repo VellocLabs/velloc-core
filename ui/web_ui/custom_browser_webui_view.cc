@@ -45,6 +45,7 @@
 #include "custom_browser/ui/web_ui/custom_browser_webui.h"
 #include "custom_browser/ui/web_ui/nexus_file_drop_policy.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+#include "ui/aura/window.h"
 #include "ui/aura/window_delegate.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
 #include "ui/base/clipboard/custom_data_helper.h"
@@ -125,7 +126,7 @@ CustomBrowserWebUIView::CustomBrowserWebUIView(
       // its last window left (P-6).
       if (auto* host = nexus::NexusBackgroundPanelHostFactory::
               GetForProfileIfExists(profile)) {
-        host->last_frame().OfferToNextPage();
+        host->last_frame().OfferTo(owned_contents_.get());
         follows_closed_window_ = host->last_frame().png() != nullptr;
       }
     }
@@ -213,7 +214,26 @@ bool CustomBrowserWebUIView::CaptureLastFrame(base::OnceClosure done) {
     host->last_frame().Clear();  // Nothing is drawn; an older frame is stale.
     return false;
   }
-  host->last_frame().Capture(owned_contents_.get(), std::move(done));
+  // The shown agent tab is a page of its own over this one: it goes into the
+  // frame too, at its place over the page.
+  content::WebContents* tab =
+      custom_browser_view_->browser()->tab_strip_model()->GetActiveWebContents();
+  gfx::Rect tab_bounds;
+  if (tab && tab != owned_contents_.get() &&
+      tab->GetNativeView() && owned_contents_->GetNativeView() &&
+      // Shown on screen: a session without a browser hides the tab's view
+      // while the tab stays the strip's active one.
+      tab->GetNativeView()->IsVisible()) {
+    const gfx::Rect tab_screen = tab->GetNativeView()->GetBoundsInScreen();
+    const gfx::Rect page_screen =
+        owned_contents_->GetNativeView()->GetBoundsInScreen();
+    tab_bounds = gfx::IntersectRects(
+        tab_screen - page_screen.OffsetFromOrigin(),
+        gfx::Rect(page_screen.size()));
+  }
+  host->last_frame().Capture(owned_contents_.get(),
+                             tab_bounds.IsEmpty() ? nullptr : tab, tab_bounds,
+                             std::move(done));
   return true;
 }
 

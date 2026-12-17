@@ -36,6 +36,7 @@
 #include "custom_browser/ui/mojom/browser_constants.mojom-forward.h"
 #include "custom_browser/ui/prefs/custom_browser_ui_prefs.h"
 #include "custom_browser/ui/view/custom_browser_view.h"
+#include "custom_browser/ui/view/last_frame_cover.h"
 #include "custom_browser/ui/web_ui/custom_browser_handler.h"
 #include "custom_browser/ui/web_ui/native_view_handler.h"
 #include "base/functional/bind.h"
@@ -213,6 +214,23 @@ void AddNexusStrings(content::WebUIDataSource* html_source) {
                          nexus::GetNexusHostStringsLocale());
 }
 
+// `releaseLastFrameCover`: the page's own copy of the last frame is on
+// screen, or its UI is, so its window's native cover goes (P-6).
+class LastFrameCoverHandler : public content::WebUIMessageHandler {
+ public:
+  void RegisterMessages() override {
+    web_ui()->RegisterMessageCallback(
+        "releaseLastFrameCover",
+        base::BindRepeating(&LastFrameCoverHandler::HandleRelease,
+                            base::Unretained(this)));
+  }
+
+ private:
+  void HandleRelease(const base::ListValue& /*args*/) {
+    custom_browser::ReleaseLastFrameCoverOf(web_ui()->GetWebContents());
+  }
+};
+
 }  // namespace
 
 CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
@@ -297,10 +315,12 @@ CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
       background_host && background_host->runtime_host_has_guest());
   // Read by <nexus-welcome>: the last kNexus window left a frame for this
   // page to draw first, served at kNexusLastFramePath. True for one page
-  // only, the fresh page of the next kNexus window.
+  // only, the fresh page of the next kNexus window; the pages of other
+  // windows ask too and leave the frame alone.
   html_source->AddBoolean(
       "customBrowserNexusLastFrame",
-      background_host && background_host->last_frame().TakeOffer());
+      background_host && background_host->last_frame().TakeOffer(
+                             web_ui->GetWebContents()));
   html_source->SetRequestFilter(
       base::BindRepeating(&IsNexusLastFramePath),
       base::BindRepeating(&ServeNexusLastFrame, profile->GetWeakPtr()));
@@ -313,6 +333,7 @@ CustomBrowserWebUI::CustomBrowserWebUI(content::WebUI* web_ui)
                                IDR_PRODUCT_LOGO_256);
 
   web_ui->AddMessageHandler(std::make_unique<settings::NexusSettingsHandler>());
+  web_ui->AddMessageHandler(std::make_unique<LastFrameCoverHandler>());
 
   content::URLDataSource::Add(
       profile, std::make_unique<FaviconSource>(

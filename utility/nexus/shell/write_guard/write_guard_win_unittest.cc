@@ -48,8 +48,8 @@ class WriteGuardTest : public testing::Test {
     ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_dir));
     ops_ = exe_dir.Append(L"write_guard_test_ops.exe");
     ASSERT_TRUE(base::PathExists(ops_));
-    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"safe_guard64.dll")));
-    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"safe_guard32.dll")));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"safe_code64.dll")));
+    ASSERT_TRUE(base::PathExists(exe_dir.Append(L"safe_code32.dll")));
     WriteGuardCall::SetDllDirForTesting(exe_dir);
     allow_ = {project_};
   }
@@ -377,6 +377,34 @@ TEST_F(WriteGuardTest, ReachesChildrenOfBothBitnesses) {
   }
 }
 
+// Without the 32-bit DLL a 32-bit child runs unguarded and the call says so;
+// the call still ends, and 64-bit processes stay guarded.
+TEST_F(WriteGuardTest, AMissingTwinDllLeavesOnlyTheOtherBitnessUnguarded) {
+  const std::wstring wow = L"C:\\Windows\\SysWOW64\\cmd.exe";
+  if (!base::PathExists(base::FilePath(wow))) {
+    return;
+  }
+  base::FilePath exe_dir;
+  ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_dir));
+  const base::FilePath dll_dir = base_.Append(L"one dll");
+  ASSERT_TRUE(base::CreateDirectory(dll_dir));
+  ASSERT_TRUE(base::CopyFile(exe_dir.Append(L"safe_code64.dll"),
+                             dll_dir.Append(L"safe_code64.dll")));
+  WriteGuardCall::SetDllDirForTesting(dll_dir);
+
+  const std::wstring out = outside_.value();
+  ChildProcessOutcome outcome =
+      Run(L"cmd.exe /d /c \"echo x> \"" + out + L"\\native.txt\" & " + wow +
+          L" /d /c \"echo x> \"" + out + L"\\wow.txt\"\"\"");
+  EXPECT_FALSE(outcome.timed_out);
+  EXPECT_FALSE(base::PathExists(outside_.Append(L"native.txt")));
+  EXPECT_TRUE(base::PathExists(outside_.Append(L"wow.txt")));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_TRUE(outcome.write_guard->applied);
+  EXPECT_EQ(outcome.write_guard->reason, kWriteGuardChildInjectFailedReason);
+  EXPECT_GE(outcome.write_guard->refused_count, 1u);
+}
+
 // A rule whose only existing ancestor is the drive root still holds.
 TEST_F(WriteGuardTest, AFolderUnderTheDriveRootCanBeAllowed) {
   const std::wstring drive = base_.value().substr(0, 3);
@@ -423,6 +451,52 @@ TEST_F(WriteGuardTest, RunsUnguardedWhenTheDllIsMissing) {
   ASSERT_TRUE(outcome.write_guard);
   EXPECT_FALSE(outcome.write_guard->applied);
   EXPECT_EQ(outcome.write_guard->reason, kWriteGuardDllMissingReason);
+}
+
+// The report names a refused path whole, whatever words the path holds.
+TEST_F(WriteGuardTest, ARefusedPathHoldingLogWordsIsReportedWhole) {
+  const base::FilePath target = outside_.Append(L"a DENY path=b.txt");
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(kDenied, Op(L"write", {target.value()}, &outcome));
+  EXPECT_FALSE(base::PathExists(target));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_GE(outcome.write_guard->refused_count, 1u);
+  bool named = false;
+  for (const base::FilePath& refused : outcome.write_guard->refused) {
+    named = named || base::FilePath::CompareEqualIgnoreCase(refused.value(),
+                                                            target.value());
+  }
+  EXPECT_TRUE(named);
+}
+
+// A rule on a drive that is not there is left out, and the report says so
+// without calling it a refusal.
+TEST_F(WriteGuardTest, ARuleThatDoesNotResolveIsReported) {
+  std::wstring missing;
+  for (wchar_t letter = L'Z'; letter >= L'D' && missing.empty(); --letter) {
+    const std::wstring root = std::wstring(1, letter) + L":\\";
+    if (::GetDriveTypeW(root.c_str()) == DRIVE_NO_ROOT_DIR) {
+      missing = root;
+    }
+  }
+  if (missing.empty()) {
+    return;
+  }
+  allow_.push_back(base::FilePath(missing + L"cache"));
+  ChildProcessOutcome outcome;
+  EXPECT_EQ(0UL, Op(L"write", {project_.Append(L"ok.txt").value()}, &outcome));
+  ASSERT_TRUE(outcome.write_guard);
+  EXPECT_TRUE(outcome.write_guard->applied);
+  EXPECT_TRUE(outcome.write_guard->reason.empty());
+  EXPECT_EQ(outcome.write_guard->refused_count, 0u);
+  EXPECT_EQ(outcome.write_guard->dropped_rule_count, 1u);
+  const std::string expected =
+      "RULE-DROPPED rule=" + base::WideToUTF8(missing) + "cache";
+  bool noted = false;
+  for (const std::string& note : outcome.write_guard->notes) {
+    noted = noted || note == expected;
+  }
+  EXPECT_TRUE(noted);
 }
 
 // The rules travel in the process, not in the environment: a guarded

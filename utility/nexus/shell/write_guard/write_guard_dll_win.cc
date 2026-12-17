@@ -64,7 +64,11 @@ using NtQueryInformationFileFn =
 
 constexpr NTSTATUS kStatusAccessDenied = static_cast<NTSTATUS>(0xC0000022L);
 constexpr NTSTATUS kStatusNoSuchFile = static_cast<NTSTATUS>(0xC000000FL);
+constexpr NTSTATUS kStatusNameInvalid = static_cast<NTSTATUS>(0xC0000033L);
 constexpr NTSTATUS kStatusNameNotFound = static_cast<NTSTATUS>(0xC0000034L);
+constexpr NTSTATUS kStatusPathNotFound = static_cast<NTSTATUS>(0xC000003AL);
+constexpr NTSTATUS kStatusPathSyntaxBad = static_cast<NTSTATUS>(0xC000003BL);
+constexpr NTSTATUS kStatusNotADirectory = static_cast<NTSTATUS>(0xC0000103L);
 
 constexpr ULONG kFileOpen = 1;
 constexpr ULONG kFileCreate = 2;
@@ -151,11 +155,27 @@ class Reentry {
   ~Reentry() { --t_depth; }
 };
 
-// Appends "<pid> <exe> <line>" to the log file.
-// Refusals stop being logged past this size, so a command refused in a
-// tight loop cannot fill the disk; other events are always logged.
+// Refusals, writes let through unchecked and rules left out stop being
+// logged past this size, so a command refused in a tight loop cannot fill
+// the disk; failures to put the guard in are always logged.
 constexpr LONGLONG kMaxDenyLogBytes = 8 * 1024 * 1024;
 
+// How many writes let through unchecked one process logs.
+constexpr LONG kMaxUnresolvedLogged = 20;
+LONG g_unresolved_logged;
+
+// Adds |text| with each control character as "?": a tab or a line break
+// would read as the end of a field or of the line.
+void AddPlain(Text* out, const wchar_t* text, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    const wchar_t c = text[i] < 0x20 ? L'?' : text[i];
+    out->AddN(&c, 1);
+  }
+}
+
+// Appends "<pid> <exe>\t<line>\n" to the log file. The tab is the only one
+// in the line, unless the line did not fit: then it ends in "\tcut\n" and
+// its last field is not whole.
 void Log(const Text& line, bool always = false) {
   if (!g_log_path[0]) {
     return;
@@ -163,8 +183,11 @@ void Log(const Text& line, bool always = false) {
   Reentry reentry;
   const DWORD last_error = ::GetLastError();
   Text full;
-  full.Dec(::GetCurrentProcessId()).Add(L" ").Add(g_exe_name).Add(L" ");
-  full.AddN(line.get(), line.length()).Add(L"\n");
+  full.Dec(::GetCurrentProcessId()).Add(L" ");
+  AddPlain(&full, g_exe_name, write_guard::Length(g_exe_name));
+  full.Add(L"\t");
+  AddPlain(&full, line.get(), line.length());
+  full.EndLine(L"\tcut", line.cut());
   HANDLE file = ::CreateFileW(
       g_log_path, FILE_APPEND_DATA,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -178,6 +201,11 @@ void Log(const Text& line, bool always = false) {
     ::CloseHandle(file);
   }
   ::SetLastError(last_error);
+}
+
+// True for the first |kMaxUnresolvedLogged| askers in this process.
+bool UnresolvedLogHasRoom() {
+  return ::InterlockedIncrement(&g_unresolved_logged) <= kMaxUnresolvedLogged;
 }
 
 bool StartsWithI(const wchar_t* text, size_t length, const wchar_t* prefix) {
@@ -392,10 +420,19 @@ NTSTATUS ProbeOpen(HANDLE root,
 enum class Target {
   kNotFile,     // A pipe, console or other device: not guarded.
   kResolved,    // |path| holds the final NT path the write would reach.
-  kUnresolved,  // Neither the name nor its parent opens: the write fails too.
+  kUnresolved,  // Neither the name nor its parent gives a final path.
   kDangling,    // The leaf is a link whose target does not exist.
 };
 
+// True when a probe failed the way the write itself will: a folder on the
+// way is missing, or the name is not a valid one.
+bool WriteFailsToo(NTSTATUS status) {
+  return status == kStatusPathNotFound || status == kStatusPathSyntaxBad ||
+         status == kStatusNameInvalid || status == kStatusNotADirectory;
+}
+
+// |failure|, for kUnresolved: the status of the probe that failed, 0 when
+// the probe opened and the final path could not be read or is too long.
 Target Resolve(HANDLE root,
                const wchar_t* name,
                size_t chars,
@@ -404,7 +441,9 @@ Target Resolve(HANDLE root,
                bool name_only,
                wchar_t* path,
                DWORD* path_length,
-               HANDLE* existing) {
+               HANDLE* existing,
+               NTSTATUS* failure) {
+  *failure = 0;
   ULONG type = 0;
   if (root) {
     if (!QueryDeviceType(root, &type) || !IsFileSystemDevice(type)) {
@@ -436,6 +475,7 @@ Target Resolve(HANDLE root,
     return result;
   }
   if (status != kStatusNameNotFound && status != kStatusNoSuchFile) {
+    *failure = status;
     return Target::kUnresolved;
   }
   if (!reparse && ProbeOpen(root, name, chars, attributes,
@@ -458,11 +498,13 @@ Target Resolve(HANDLE root,
     }
     status = ProbeOpen(root, name, parent_chars, attributes, 0, &handle);
     if (status < 0) {
+      *failure = status;
       return Target::kUnresolved;
     }
   } else if (root) {
     handle = nullptr;
   } else {
+    *failure = kStatusNameInvalid;
     return Target::kUnresolved;
   }
   DWORD length = FinalPath(handle ? handle : root, path, kPathChars);
@@ -586,8 +628,10 @@ Decision CheckName(const wchar_t* api,
   }
   DWORD length = 0;
   HANDLE existing = nullptr;
-  const Target target = Resolve(root, name, chars, attributes, options,
-                                name_only, path.get(), &length, &existing);
+  NTSTATUS failure = 0;
+  const Target target =
+      Resolve(root, name, chars, attributes, options, name_only, path.get(),
+              &length, &existing, &failure);
   // Closed on every return below.
   struct Closer {
     HANDLE* handle;
@@ -601,10 +645,14 @@ Decision CheckName(const wchar_t* api,
     case Target::kNotFile:
       return Decision::kAllow;
     case Target::kUnresolved:
-      if (g_verbose) {
+      // Let through: the guard cannot tell where the write lands. Recorded
+      // for the host unless the write fails the same way the probe did.
+      if (g_verbose || (!WriteFailsToo(failure) && UnresolvedLogHasRoom())) {
         Log(Text()
                 .Add(L"UNRESOLVED ")
                 .Add(api)
+                .Add(L" status=")
+                .Hex(static_cast<ULONG>(failure))
                 .Add(L" access=")
                 .Hex(access)
                 .Add(L" disp=")
@@ -735,7 +783,14 @@ bool HandleInside(const wchar_t* api, HANDLE handle) {
     return true;
   }
   const DWORD length = FinalPath(handle, path.get(), kPathChars);
-  if (length == 0 || InsideRoots(path.get(), length)) {
+  if (length == 0) {
+    // Let through and recorded, like a name that does not resolve.
+    if (g_verbose || UnresolvedLogHasRoom()) {
+      Log(Text().Add(L"UNRESOLVED ").Add(api).Add(L" handle"));
+    }
+    return true;
+  }
+  if (InsideRoots(path.get(), length)) {
     return true;
   }
   Log(Text().Add(L"DENY ").Add(api).Add(L" handle path=").Add(path.get()));
@@ -1025,6 +1080,9 @@ void LoadRule(const wchar_t* text, size_t length) {
   Rule& rule = g_rules[g_rule_count];
   rule.prefix_length = ResolveFixedPart(rule_text, fixed_length, resolved.get());
   if (rule.prefix_length == 0) {
+    // Left out: writes under it are refused like any other. Recorded so the
+    // host can say which rule did not take.
+    Log(Text().Add(L"RULE-DROPPED rule=").AddN(text, length));
     return;
   }
   rule.prefix = HeapCopy(resolved.get(), rule.prefix_length);

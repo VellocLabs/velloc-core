@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <set>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/files/file_path.h"
 #include "base/strings/string_split.h"
@@ -59,6 +61,14 @@ base::FilePath RefusedPath(std::string_view utf8) {
 #endif
 }
 
+void AddNote(std::string_view text, WriteGuardReport* report) {
+  std::string note(text);
+  if (report->notes.size() < kMaxReportedNotes &&
+      !std::ranges::contains(report->notes, note)) {
+    report->notes.push_back(std::move(note));
+  }
+}
+
 }  // namespace
 
 WriteGuardReport::WriteGuardReport() = default;
@@ -72,27 +82,53 @@ WriteGuardReport& WriteGuardReport::operator=(WriteGuardReport&&) = default;
 void AddWriteGuardLogToReport(const std::string& log,
                               WriteGuardReport* report) {
   std::set<std::string_view> seen;
+  std::set<std::string_view> dropped_rules;
   for (std::string_view line : base::SplitStringPiece(
-           log, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
-    // "<pid> <exe> <EVENT> ...": the exe name may hold spaces, so the event
-    // is found by its upper-case name.
-    if (line.find(" INJECT-FAIL ") != std::string_view::npos ||
-        line.find(" HOOK-FAIL ") != std::string_view::npos) {
+           log, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    // "<pid> <exe>\t<EVENT> ...": the exe name and a path may hold spaces
+    // and event names, but no tab, so the event is the word after the tab.
+    const size_t tab = line.find('\t');
+    if (tab == std::string_view::npos) {
+      continue;
+    }
+    std::string_view text = line.substr(tab + 1);
+    // A second tab marks a line that did not fit: its last field, the path
+    // of a refusal, is cut short.
+    const size_t mark = text.find('\t');
+    const bool cut = mark != std::string_view::npos;
+    text = text.substr(0, mark);
+    const std::string_view event = text.substr(0, text.find(' '));
+    if (event == "INJECT-FAIL" || event == "HOOK-FAIL") {
       if (report->reason.empty()) {
         report->reason = kWriteGuardChildInjectFailedReason;
       }
       continue;
     }
-    if (line.find(" DENY ") == std::string_view::npos) {
+    if (event == "UNRESOLVED") {
+      ++report->unresolved_count;
+      AddNote(text, report);
+      continue;
+    }
+    if (event == "RULE-DROPPED") {
+      // Every guarded process loads the same rules and says so again.
+      if (dropped_rules.insert(text).second) {
+        ++report->dropped_rule_count;
+        AddNote(text, report);
+      }
+      continue;
+    }
+    if (event != "DENY") {
       continue;
     }
     ++report->refused_count;
-    const size_t at = line.rfind(kPathMarker);
-    if (at == std::string_view::npos ||
+    // The path is the last field, so the first marker starts it even when
+    // the path holds the marker's own text.
+    const size_t at = text.find(kPathMarker);
+    if (cut || at == std::string_view::npos ||
         report->refused.size() >= kMaxReportedRefusals) {
       continue;
     }
-    const std::string_view raw = line.substr(at + kPathMarker.size());
+    const std::string_view raw = text.substr(at + kPathMarker.size());
     if (!seen.insert(raw).second) {
       continue;
     }

@@ -26,7 +26,7 @@ namespace nexus {
 
 namespace {
 
-constexpr wchar_t kDllName[] = L"safe_guard64.dll";
+constexpr wchar_t kDllName[] = L"safe_code64.dll";
 constexpr size_t kMaxLogBytes = 16 * 1024 * 1024;
 
 base::FilePath& DllDirOverride() {
@@ -214,6 +214,15 @@ WriteGuardReport WriteGuardCall::Finish() {
       log.resize(last == std::string::npos ? 0 : last + 1);
     }
     AddWriteGuardLogToReport(log, &report);
+  }
+  // The log goes with the private folder: this is what stays of the writes
+  // the guard let through unchecked and the rules it left out.
+  if (report.unresolved_count > 0 || report.dropped_rule_count > 0) {
+    LOG(WARNING) << "[WriteGuard] " << report.unresolved_count
+                 << " write(s) let through unchecked, "
+                 << report.dropped_rule_count
+                 << " allow rule(s) left out; first: "
+                 << base::JoinString(report.notes, " | ");
   }
   return report;
 }

@@ -15,6 +15,7 @@
 #include "base/process/launch.h"
 #include "base/process/process.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 
@@ -71,6 +72,19 @@ bool AssignProcessToJob(HANDLE job, HANDLE proc) {
     return false;
   }
   return true;
+}
+
+// Ends every process in `job` and waits, for up to two seconds, until none
+// is left: TerminateJobObject returns before they are gone.
+void EndJobAndWait(HANDLE job) {
+  ::TerminateJobObject(job, static_cast<UINT>(-1));
+  const base::TimeTicks deadline = base::TimeTicks::Now() + base::Seconds(2);
+  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info = {};
+  while (::QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
+                                     &info, sizeof(info), nullptr) &&
+         info.ActiveProcesses > 0 && base::TimeTicks::Now() < deadline) {
+    base::PlatformThread::Sleep(base::Milliseconds(10));
+  }
 }
 
 // Opens an inheritable file handle for writing. Returns a null
@@ -687,6 +701,13 @@ ChildProcessOutcome RunChildProcessWithOutput(
   }
 #if BUILDFLAG(IS_WIN)
   if (guard) {
+    // What the command left running ends with the job when this returns.
+    // Ending it before the log is read keeps a late refusal out of reach
+    // of a report that would miss it, and the log closed when its folder is
+    // deleted.
+    if (job_assigned && job.is_valid()) {
+      EndJobAndWait(job.get());
+    }
     outcome.write_guard = guard->Finish();
   }
 #else

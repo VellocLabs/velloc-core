@@ -72,10 +72,12 @@ class Text {
 
   Text& Add(const wchar_t* text) { return AddN(text, Length(text)); }
   Text& AddN(const wchar_t* text, size_t count) {
-    for (size_t i = 0; i < count && length_ + 1 < kCapacity; ++i) {
+    size_t i = 0;
+    for (; i < count && length_ + 1 < kCapacity; ++i) {
       buffer_[length_++] = text[i];
     }
     buffer_[length_] = 0;
+    cut_ = cut_ || i < count;
     return *this;
   }
   Text& Ascii(const char* text) {
@@ -83,6 +85,26 @@ class Text {
       buffer_[length_++] = static_cast<wchar_t>(*text);
     }
     buffer_[length_] = 0;
+    cut_ = cut_ || *text != 0;
+    return *this;
+  }
+  // Ends a line with "\n". When |cut|, or when an append here was dropped or
+  // the "\n" has no room, |cut_mark| goes before it, over the last characters
+  // kept when there is no room for both.
+  Text& EndLine(const wchar_t* cut_mark, bool cut) {
+    const wchar_t newline = L'\n';
+    if (!cut && !cut_ && length_ + 1 < kCapacity) {
+      return AddN(&newline, 1);
+    }
+    const size_t mark_length = Length(cut_mark);
+    if (length_ + mark_length + 2 > kCapacity) {
+      length_ = kCapacity - mark_length - 2;
+    }
+    CopyChars(buffer_ + length_, cut_mark, mark_length);
+    length_ += mark_length;
+    buffer_[length_++] = newline;
+    buffer_[length_] = 0;
+    cut_ = true;
     return *this;
   }
   Text& Dec(unsigned long long value) {
@@ -115,6 +137,8 @@ class Text {
   }
   const wchar_t* get() const { return buffer_; }
   size_t length() const { return length_; }
+  // True once an append did not fit.
+  bool cut() const { return cut_; }
 
   // Writes the text as UTF-8 to |handle|.
   void WriteTo(HANDLE handle) const {
@@ -131,6 +155,7 @@ class Text {
  private:
   wchar_t buffer_[kCapacity] = {};
   size_t length_ = 0;
+  bool cut_ = false;
 };
 
 }  // namespace write_guard

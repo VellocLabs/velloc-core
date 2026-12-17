@@ -9,8 +9,8 @@
 // Same bitness: Detours adds the DLL to the child's import table, so it
 // loads before the child's own code, and the configuration is copied in as a
 // Detours payload. Other bitness: rundll32 of the child's bitness runs the
-// twin DLL's GuardHelper export (safe_guard32.dll and
-// safe_guard64.dll sit side by side), which reads the configuration
+// twin DLL's GuardHelper export (safe_code32.dll and
+// safe_code64.dll sit side by side), which reads the configuration
 // file and does the same from the child's side.
 
 #ifndef CUSTOM_BROWSER_UTILITY_NEXUS_SHELL_WRITE_GUARD_WRITE_GUARD_INJECT_WIN_H_
@@ -104,8 +104,14 @@ using CreateHelperFn = BOOL (*)(const wchar_t* application,
                                 wchar_t* command_line,
                                 PROCESS_INFORMATION* info);
 
+// How long the helper gets to update a child. It only reads a small file and
+// patches one suspended process.
+constexpr DWORD kHelperWaitMs = 10000;
+
 // Other bitness: runs "rundll32 <twin dll>,GuardHelper <pid> <config file>"
-// of the child's bitness and waits for it.
+// of the child's bitness and waits for it. Fails without starting the helper
+// when the twin DLL is not there (rundll32 would stop on an error box nobody
+// sees), and ends a helper that does not finish in |kHelperWaitMs|.
 inline bool UpdateViaHelper(DWORD pid,
                             bool child_is_32,
                             const wchar_t* dll,
@@ -115,6 +121,10 @@ inline bool UpdateViaHelper(DWORD pid,
   if (!config_path || !config_path[0] ||
       !OtherBitnessDll(dll, twin, MAX_PATH * 2)) {
     ::SetLastError(ERROR_BAD_PATHNAME);
+    return false;
+  }
+  if (::GetFileAttributesW(twin) == INVALID_FILE_ATTRIBUTES) {
+    ::SetLastError(ERROR_FILE_NOT_FOUND);
     return false;
   }
   wchar_t windows[MAX_PATH];
@@ -141,11 +151,20 @@ inline bool UpdateViaHelper(DWORD pid,
   if (!create(application.get(), line, &info)) {
     return false;
   }
-  ::WaitForSingleObject(info.hProcess, INFINITE);
+  const bool finished =
+      ::WaitForSingleObject(info.hProcess, kHelperWaitMs) == WAIT_OBJECT_0;
   DWORD exit_code = 1;
-  ::GetExitCodeProcess(info.hProcess, &exit_code);
+  if (finished) {
+    ::GetExitCodeProcess(info.hProcess, &exit_code);
+  } else {
+    ::TerminateProcess(info.hProcess, 1);
+  }
   ::CloseHandle(info.hThread);
   ::CloseHandle(info.hProcess);
+  if (!finished) {
+    ::SetLastError(ERROR_TIMEOUT);
+    return false;
+  }
   if (exit_code != 0) {
     ::SetLastError(exit_code);
     return false;

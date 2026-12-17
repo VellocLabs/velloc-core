@@ -39,6 +39,14 @@ struct WriteGuardReport {
   // Every refused write, repeats included, up to the log's size cap; past
   // it a lower bound.
   uint32_t refused_count = 0;
+  // Writes the guard let through because it could not tell where they land.
+  // A lower bound: each guarded process logs only its first few.
+  uint32_t unresolved_count = 0;
+  // Allow rules the guard left out because their folder gave no final path.
+  uint32_t dropped_rule_count = 0;
+  // Up to kMaxReportedNotes distinct log lines behind the two counts above,
+  // for the host's own log. None of the three reaches the caller's facts.
+  std::vector<std::string> notes;
 };
 
 inline constexpr char kWriteGuardDllMissingReason[] = "dll-missing";
@@ -48,6 +56,7 @@ inline constexpr char kWriteGuardChildInjectFailedReason[] =
     "child-inject-failed";
 inline constexpr char kWriteGuardUnsupportedReason[] = "unsupported";
 inline constexpr size_t kMaxReportedRefusals = 20;
+inline constexpr size_t kMaxReportedNotes = 5;
 
 // One guarded call: a private folder holding the configuration (the allow
 // rules) and the log the guard DLL appends refusals to. Blocking file work;
@@ -55,8 +64,8 @@ inline constexpr size_t kMaxReportedRefusals = 20;
 class WriteGuardCall {
  public:
   // `allow`: the folders the call may write in (F-45 rule form).
-  // `dll_dir`: the folder holding safe_guard64.dll and
-  // safe_guard32.dll.
+  // `dll_dir`: the folder holding safe_code64.dll and
+  // safe_code32.dll.
   WriteGuardCall(const std::vector<base::FilePath>& allow,
                  const base::FilePath& dll_dir);
   WriteGuardCall(const WriteGuardCall&) = delete;
@@ -87,7 +96,9 @@ class WriteGuardCall {
                        bool* job_assigned);
 #endif
 
-  // Reads the log into the report. Call once, after the child exits.
+  // Reads the log into the report. Call once, after the child exits and,
+  // where the call can end them, after the processes it started have ended:
+  // a process still running may refuse a write the report then misses.
   WriteGuardReport Finish();
 
  private:
@@ -101,8 +112,9 @@ class WriteGuardCall {
 };
 
 // Folds the guard DLL's log text into `report`: one line per event,
-// "<pid> <exe> <EVENT> ..."; a refusal ends in " path=<NT path>". Exposed
-// for tests.
+// "<pid> <exe>\t<EVENT> ..."; a refusal ends in " path=<NT path>", and a
+// line that did not fit ends in "\tcut". A line with no tab is skipped.
+// Exposed for tests.
 void AddWriteGuardLogToReport(const std::string& log, WriteGuardReport* report);
 
 }  // namespace nexus

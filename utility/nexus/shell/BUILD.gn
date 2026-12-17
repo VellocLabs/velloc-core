@@ -472,9 +472,26 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//tools/v8_context_snapshot:buildflags",
   ]
+  if (is_win) {
+    deps += [ ":write_guard_text_unit_tests" ]
+  }
 
   # Defines V8_USE_EXTERNAL_STARTUP_DATA, which gates gin's LoadV8Snapshot().
   configs += [ "//v8:external_startup_data" ]
+}
+
+if (is_win) {
+  # The guard's text helper works on raw buffers, so its tests are built the
+  # way its other users are.
+  source_set("write_guard_text_unit_tests") {
+    testonly = true
+    sources = [
+      "write_guard/write_guard_text_win.h",
+      "write_guard/write_guard_text_win_unittest.cc",
+    ]
+    configs -= [ "//build/config/clang:unsafe_buffers" ]
+    deps = [ "//testing/gtest" ]
+  }
 }
 
 # Standalone test binary for the nexus shell unit tests. A Nexus-owned binary,
@@ -505,9 +522,9 @@ if (is_win) {
 
   shared_library("velloc_write_guard") {
     if (current_cpu == "x86") {
-      output_name = "safe_guard32"
+      output_name = "safe_code32"
     } else {
-      output_name = "safe_guard64"
+      output_name = "safe_code64"
     }
     sources = [
       "write_guard/write_guard_dll_win.cc",
@@ -529,19 +546,19 @@ if (is_win) {
     _write_guard_x86_toolchain = "//build/toolchain/win:win_clang_x86"
 
     # The 32-bit twin, next to the 64-bit DLL.
-    copy("safe_guard32_copy") {
+    copy("safe_code32_copy") {
       _x86_out = get_label_info(
               ":velloc_write_guard($_write_guard_x86_toolchain)",
               "root_out_dir")
-      sources = [ "$_x86_out/safe_guard32.dll" ]
-      outputs = [ "$root_out_dir/safe_guard32.dll" ]
+      sources = [ "$_x86_out/safe_code32.dll" ]
+      outputs = [ "$root_out_dir/safe_code32.dll" ]
       deps = [ ":velloc_write_guard($_write_guard_x86_toolchain)" ]
     }
 
     group("write_guard_dlls") {
       public_deps = [
         ":velloc_write_guard",
-        ":safe_guard32_copy",
+        ":safe_code32_copy",
       ]
     }
 

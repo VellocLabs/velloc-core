@@ -4,11 +4,13 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/system/sys_info.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/prefs/pref_service.h"
 #include "components/version_info/version_info.h"
+#include "custom_browser/browser/nexus/api/app_info/nexus_app_foreground_watcher.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_memory_purge_gate.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_render_cache_hooks.h"
 #include "custom_browser/browser/nexus/api/llm/llm_pref_names.h"
@@ -22,9 +24,27 @@ namespace nexus {
 NexusAppInfoBridgeAdapter::NexusAppInfoBridgeAdapter(
     NexusBridgeResponseDelegate* delegate,
     Profile* profile)
-    : ::nexus::generated::AppInfoApiBase(delegate), profile_(profile) {}
+    : ::nexus::generated::AppInfoApiBase(delegate), profile_(profile) {
+  if (AppActiveEventOffered()) {
+    // Unretained: the subscription is a member and goes first.
+    app_foreground_subscription_ =
+        NexusAppForegroundWatcher::Get().AddListener(base::BindRepeating(
+            &NexusAppInfoBridgeAdapter::PushAppActiveChanged,
+            base::Unretained(this)));
+  }
+}
 
 NexusAppInfoBridgeAdapter::~NexusAppInfoBridgeAdapter() = default;
+
+void NexusAppInfoBridgeAdapter::PushAppActiveChanged(bool active) {
+  base::DictValue route;
+  route.Set("namespace", "nexus");
+  route.Set("capability", "appInfo");
+  route.Set("action", "onAppActiveChanged");
+  base::DictValue payload;
+  payload.Set("active", active);
+  SendEvent(route, base::Value(std::move(payload)));
+}
 
 void NexusAppInfoBridgeAdapter::HandleGetVersionInfoOnUI(
     ::nexus::generated::GetVersionInfoInput /*input*/,

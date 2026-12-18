@@ -647,9 +647,12 @@ source_set("sign_in_status_page") {
 }
 
 # When the host may run the memory purge at all (P-3): build type, test switch,
-# startup grace, foreground window. Base only, so the lite binary tests it.
+# startup grace, foreground window and the watcher of its changes. Base only,
+# so the lite binary tests it.
 source_set("memory_purge_gate") {
   sources = [
+    "api/app_info/nexus_app_foreground_watcher.cc",
+    "api/app_info/nexus_app_foreground_watcher.h",
     "api/app_info/nexus_memory_purge_gate.cc",
     "api/app_info/nexus_memory_purge_gate.h",
   ]
@@ -1445,6 +1448,7 @@ source_set("unit_tests_lite") {
     "tools/browser_tool/node_registry_unittest.cc",
     "nexus_guest_menu_model_unittest.cc",
     "nexus_installer_channel_unittest.cc",
+    "api/app_info/nexus_app_foreground_watcher_unittest.cc",
     "api/app_info/nexus_memory_purge_gate_unittest.cc",
     "nexus_release_e2e_switch_unittest.cc",
     "nexus_secret_crypt_unittest.cc",

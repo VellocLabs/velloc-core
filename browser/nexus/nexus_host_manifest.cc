@@ -8,6 +8,7 @@
 #include "base/i18n/tag_converters.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "custom_browser/browser/nexus/api/app_info/nexus_app_foreground_watcher.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_memory_purge_gate.h"
 #include "custom_browser/browser/nexus/api/app_info/nexus_render_cache_hooks.h"
 #include "custom_browser/browser/nexus/nexus_bridge_support.h"
@@ -259,6 +260,9 @@ base::DictValue BuildNexusHostManifest(
     AppendRenderCachePrimitives(primitives);
     if (primitives.size() > before) {
       primitives.Append("appInfo.purgeRenderCaches.onlyWhenAppInactive");
+      if (AppActiveEventOffered()) {
+        primitives.Append("appInfo.onAppActiveChanged");
+      }
       if (MemoryPurgeForTestingInThisProcess()) {
         primitives.Append("appInfo.purgeRenderCaches.forTesting");
       }

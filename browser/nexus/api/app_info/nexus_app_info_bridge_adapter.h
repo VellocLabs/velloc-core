@@ -3,6 +3,7 @@
 
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "custom_browser/browser/nexus/api/app_info/app_info_api.gen.h"
 #include "custom_browser/browser/nexus/bridge_response_callback.h"
@@ -19,7 +20,10 @@ class NexusBridgeResponseDelegate;
 
 // Concrete adapter implementing the generated `AppInfoApiBase` virtuals:
 // version strings, the custom webapp URL (`nexus.webapp_url` profile pref) and
-// the `relaunch` that applies it. All actions run on UI.
+// the `relaunch` that applies it. Where the host offers the memory purge it
+// also pushes the event `appInfo.onAppActiveChanged` `{active}` each time the
+// foreground window starts or stops belonging to this process. All actions
+// run on UI.
 class NexusAppInfoBridgeAdapter
     : public ::nexus::generated::AppInfoApiBase {
  public:
@@ -70,7 +74,12 @@ class NexusAppInfoBridgeAdapter
       std::vector<blink::MessagePortDescriptor> ports,
       ::nexus::BridgeResponseCallback done) override;
 
+  // Sends `appInfo.onAppActiveChanged`.
+  void PushAppActiveChanged(bool active);
+
   raw_ptr<Profile> profile_;
+  // Dropped with the adapter, so the watcher never calls into a dead one.
+  base::CallbackListSubscription app_foreground_subscription_;
 };
 
 }  // namespace nexus

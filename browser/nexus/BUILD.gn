@@ -152,8 +152,10 @@ action("nexus_tools_codegen") {
     "api/declarations/ui/getBootTimings.api.json",
     "api/declarations/ui/getInspectMenuEnabled.api.json",
     "api/declarations/ui/getProviderMissingPrompt.api.json",
+    "api/declarations/ui/listAppBrowsers.api.json",
     "api/declarations/ui/navigateSessionTab.api.json",
     "api/declarations/ui/navigateUtilityTab.api.json",
+    "api/declarations/ui/openAppWindow.api.json",
     "api/declarations/ui/openBrowserWindow.api.json",
     "api/declarations/ui/openExternal.api.json",
     "api/declarations/ui/openLanguageSettings.api.json",
@@ -584,6 +586,20 @@ source_set("page_script_options") {
   public_deps = [ "//base" ]
 }
 
+# Finding and starting a desktop browser's app window (`ui.listAppBrowsers`,
+# `ui.openAppWindow`), dependency-free so the lite test binary covers it.
+source_set("app_browser_launcher") {
+  sources = [
+    "api/ui/app_browser_launcher.cc",
+    "api/ui/app_browser_launcher.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+}
+
 # The key / URL checks of the utility-tab actions (`ui.openUtilityTab`
 # family), dependency-free so the lite test binary covers them.
 source_set("utility_tab_options") {
@@ -997,6 +1013,7 @@ source_set("bridge") {
     ":network_egress_policy",
     ":proxy_settings",
     ":page_script_options",
+    ":app_browser_launcher",
     ":utility_tab_options",
     ":sign_in_status_page",
     ":web_window_options",
@@ -1436,6 +1453,7 @@ source_set("unit_tests_lite") {
     "api/network/nexus_proxy_settings_unittest.cc",
     "api/network/nexus_guest_request_unittest.cc",
     "api/page_script/page_script_options_unittest.cc",
+    "api/ui/app_browser_launcher_unittest.cc",
     "api/ui/utility_tab_options_unittest.cc",
     "api/web_window/sign_in_status_page_unittest.cc",
     "api/web_window/web_window_options_unittest.cc",
@@ -1481,6 +1499,7 @@ source_set("unit_tests_lite") {
     ":proxy_settings",
     ":page_script_options",
     ":sign_in_status_page",
+    ":app_browser_launcher",
     ":utility_tab_options",
     ":web_window_options",
     # Pure routing logic for remote access; a leaf (//base only) so it links

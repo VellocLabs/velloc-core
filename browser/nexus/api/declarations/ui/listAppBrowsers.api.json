@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "listAppBrowsers",
+  "description": "List the desktop browsers that can open a page in an app window (a window with no tab strip or address bar): Google Chrome and Microsoft Edge, each only when installed. Result: { browsers: string[] } with the ids \"chrome\" and \"edge\", in that order. Backs the runtime's remote.appBrowsers (manifest primitive ui.appWindow).",
+  "inputs": [],
+  "runtime": {
+    "thread": "ui"
+  }
+}

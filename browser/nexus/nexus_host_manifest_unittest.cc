@@ -127,6 +127,21 @@ TEST(NexusHostManifestTest, ListsTheShellSandboxSurface) {
   EXPECT_TRUE(primitives->contains("shell.spawn.confinement"));
 }
 
+// The runtime offers a page in a desktop browser's app window only on a host
+// that lists the primitive: where the host can find those browsers.
+TEST(NexusHostManifestTest, ListsTheAppWindowPrimitiveOnWindowsOnly) {
+  const base::DictValue manifest =
+      BuildNexusHostManifest(base::DictValue(), NexusHostFeatures());
+  const base::ListValue* primitives = manifest.FindList("primitives");
+  ASSERT_TRUE(primitives);
+#if BUILDFLAG(IS_WIN)
+  EXPECT_TRUE(primitives->contains("ui.appWindow"));
+#else
+  EXPECT_FALSE(primitives->contains("ui.appWindow"));
+#endif
+  EXPECT_TRUE(primitives->contains("ui.openExternal"));
+}
+
 // The write guard inputs are listed only where the guard exists.
 TEST(NexusHostManifestTest, ListsTheWriteGuardOnWindowsOnly) {
   const base::DictValue manifest =

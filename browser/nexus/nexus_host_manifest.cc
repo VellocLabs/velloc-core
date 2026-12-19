@@ -253,6 +253,10 @@ base::DictValue BuildNexusHostManifest(
   // Windows only (an older host would ignore the input and run unguarded).
   primitives.Append("exec.guard");
   primitives.Append("shell.spawn.guard");
+  // ui.listAppBrowsers / ui.openAppWindow: a page in an app window of an
+  // installed desktop browser, found on Windows only (an older host has no
+  // such actions).
+  primitives.Append("ui.appWindow");
 #endif
   // A debug build offers the memory purge only to a test run (P-3).
   if (MemoryPurgeEnabledInThisProcess()) {

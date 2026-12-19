@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../codegen/api_schema.json",
+  "name": "openAppWindow",
+  "description": "Open an http/https URL in an app window of an installed desktop browser: the browser's executable started with --app=<url> from the browser process, never a Velloc window. Backs the runtime's remote.openShareLinkApp (manifest primitive ui.appWindow). Test seam: when the NEXUS_E2E_OPEN_APP_WINDOW_SINK environment variable is set, the handler writes the browser id, a space and the URL to that file instead of starting the browser. A release build honours the variable only when launched with --velloc-release-e2e; a debug build always does.",
+  "inputs": [
+    {
+      "name": "browser",
+      "type": "string",
+      "required": true,
+      "description": "Which browser: \"chrome\" or \"edge\". Anything else is refused."
+    },
+    {
+      "name": "url",
+      "type": "string",
+      "required": true,
+      "description": "Absolute http/https URL to open. Anything else is refused."
+    }
+  ],
+  "runtime": {
+    "thread": "ui"
+  }
+}

@@ -14,9 +14,11 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -72,6 +74,7 @@
 #include "custom_browser/browser/nexus/session/nexus_session_tab_tracker.h"
 #include "custom_browser/browser/nexus/api/llm/llm_pref_names.h"
 #include "custom_browser/browser/nexus/session/nexus_session_features.h"
+#include "custom_browser/browser/nexus/api/ui/app_browser_launcher.h"
 #include "custom_browser/browser/nexus/api/ui/utility_tab_options.h"
 #include "custom_browser/browser/nexus/session/nexus_session_tab_tag.h"
 #include "custom_browser/browser/nexus/session/nexus_utility_tab_tag.h"
@@ -1186,6 +1189,82 @@ void NexusUiBridgeAdapter::HandleOpenExternalOnUI(
   // a browser it starts outlives the call.
   platform_util::OpenExternal(*url);
   std::move(done).SuccessVoid();
+}
+
+namespace {
+
+void RespondAppBrowsers(::nexus::BridgeResponseCallback done,
+                        std::vector<AppBrowser> installed) {
+  base::ListValue browsers;
+  for (AppBrowser browser : installed) {
+    browsers.Append(AppBrowserId(browser));
+  }
+  base::DictValue result;
+  result.Set("browsers", std::move(browsers));
+  std::move(done).Success(std::move(result));
+}
+
+void RespondAppWindowOpened(::nexus::BridgeResponseCallback done, bool opened) {
+  if (!opened) {
+    std::move(done).Error(
+        "UI_ERROR",
+        "openAppWindow: the browser is not installed or did not start");
+    return;
+  }
+  std::move(done).SuccessVoid();
+}
+
+}  // namespace
+
+void NexusUiBridgeAdapter::HandleListAppBrowsersOnUI(
+    ::nexus::generated::ListAppBrowsersInput /*input*/,
+    std::vector<blink::MessagePortDescriptor> /*ports*/,
+    ::nexus::BridgeResponseCallback done) {
+  // The lookup reads the registry and the disk.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&InstalledAppBrowsers),
+      base::BindOnce(&RespondAppBrowsers, std::move(done)));
+}
+
+void NexusUiBridgeAdapter::HandleOpenAppWindowOnUI(
+    ::nexus::generated::OpenAppWindowInput input,
+    std::vector<blink::MessagePortDescriptor> /*ports*/,
+    ::nexus::BridgeResponseCallback done) {
+  // Security: the guest names a browser by id, never by path, and only
+  // http/https reaches its command line.
+  const std::optional<AppBrowser> browser = AppBrowserFromId(input.browser);
+  if (!browser) {
+    std::move(done).InvalidArgs("openAppWindow: unknown browser");
+    return;
+  }
+  std::optional<GURL> url = AppWindowUrl(input.url);
+  if (!url) {
+    std::move(done).InvalidArgs(
+        "openAppWindow: only valid http/https URLs are allowed");
+    return;
+  }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  if (std::optional<base::FilePath> sink = ResolveRevealSink(
+          IsReleaseBuild(), *base::CommandLine::ForCurrentProcess(),
+          env->GetVar(kOpenAppWindowSinkEnvVar))) {
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock()},
+        base::BindOnce(
+            [](base::FilePath sink_path, std::string data) {
+              base::WriteFile(sink_path, data);
+            },
+            *std::move(sink),
+            base::StrCat({AppBrowserId(*browser), " ", url->spec()})));
+    std::move(done).SuccessVoid();
+    return;
+  }
+  // Started from the browser process, outside the shell service's job, so
+  // the browser outlives the call. The lookup and the launch block.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(&LaunchAppWindow, *browser, *std::move(url)),
+      base::BindOnce(&RespondAppWindowOpened, std::move(done)));
 }
 
 void NexusUiBridgeAdapter::FileSelected(const ui::SelectedFileInfo& file,
